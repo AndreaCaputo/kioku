@@ -1,8 +1,8 @@
 // Kioku service worker: l'app si apre anche offline; le copertine già viste restano in cache.
-const SHELL = "kioku-shell-v10";
+const SHELL = "kioku-shell-v11";
 const IMG = "kioku-img-v1";
 const VENDOR = "kioku-vendor-v1"; // PDF e CBR: file grandi che non cambiano, si scaricano al primo uso e restano. Se si aggiornano, aumentare il numero
-const SHELL_FILES = ["./", "index.html", "style.css", "config.js", "app.js", "manifest.webmanifest", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
+const SHELL_FILES = ["./", "index.html", "style.css", "config.js", "app.js", "serie.json", "manifest.webmanifest", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
   ...["reader", "libreria", "db", "domain", "sources", "ui", "zip"].map(f => `lettore/${f}.js`)];
 
 self.addEventListener("install", e => {
@@ -35,8 +35,8 @@ self.addEventListener("fetch", e => {
     }));
     return;
   }
-  // Copertine AniList: prima la cache
-  if (url.hostname.endsWith("anilist.co") && /\.(jpe?g|png|webp|gif)$/i.test(url.pathname)) {
+  // Copertine AniList, TVmaze e Wikipedia: prima la cache
+  if ((url.hostname.endsWith("anilist.co") || url.hostname === "static.tvmaze.com" || url.hostname.endsWith(".wikimedia.org")) && /\.(jpe?g|png|webp|gif)$/i.test(url.pathname)) {
     e.respondWith(caches.open(IMG).then(async c => {
       const hit = await c.match(req);
       if (hit) return hit;

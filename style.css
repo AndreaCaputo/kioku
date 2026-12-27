@@ -525,3 +525,11 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .r-sheet h3 { font-size: 1.0625rem; margin-bottom: 6px; }
 .r-opt { width: 100%; min-height: 52px; display: flex; align-items: center; gap: 14px; text-align: left; }
 .r-opt .ck { margin-left: auto; }
+
+/* ---------- serie TV e film ---------- */
+.seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.seg::-webkit-scrollbar { display: none; }
+@media (max-width: 420px) { .seg button { padding: 0 11px; } }
+.film-cta { padding: 8px 0 18px; }
+.link-row .ck { color: var(--ok); }
+.link-row .ck svg { width: 22px; height: 22px; display: block; }

@@ -1,5 +1,6 @@
-/* Kioku for AniList — tracker anime & manga.
-   Catalogo e liste: AniList GraphQL API (https://anilist.co). La lista di ogni utente è salvata sul suo account AniList. */
+/* Kioku for AniList — tracker di anime, manga, serie TV e film.
+   Catalogo e liste: AniList GraphQL API (https://anilist.co). La lista di ogni utente è salvata sul suo account AniList.
+   Serie TV e film: cataloghi TVmaze e Wikipedia, lista solo sul dispositivo. */
 (() => {
   "use strict";
 
@@ -10,6 +11,7 @@
   const LEGACY_LIB_KEY = "kioku.library.v1";
   const UI_KEY = "kioku.ui.v1";
   const QUEUE_KEY = "kioku.queue.v1";
+  const TV_KEY = "kioku.tv.v1";
 
   const MEDIA = `id type format status episodes chapters volumes duration averageScore popularity countryOfOrigin
     seasonYear startDate{year}
@@ -26,8 +28,9 @@
     REPEATING: { a: "Lo riguardo",    m: "Lo rileggo",   color: "var(--violet)" },
   };
   const STATUS_ORDER = ["CURRENT", "PLANNING", "COMPLETED", "PAUSED", "DROPPED"];
+  const statusesOf = type => type === "FILM" ? ["PLANNING", "COMPLETED"] : STATUS_ORDER; // un film o l'hai visto o no
 
-  const FORMAT = { TV: "Serie TV", TV_SHORT: "Corto", MOVIE: "Film", SPECIAL: "Special", OVA: "OVA", ONA: "ONA", MUSIC: "Video musicale", MANGA: "Manga", NOVEL: "Light novel", ONE_SHOT: "One shot" };
+  const FORMAT = { TV: "Serie TV", TV_SHORT: "Corto", MOVIE: "Film", SPECIAL: "Special", OVA: "OVA", ONA: "ONA", MUSIC: "Video musicale", SHOW: "Serie TV", MANGA: "Manga", NOVEL: "Light novel", ONE_SHOT: "One shot" };
   const MSTATUS = { FINISHED: "Concluso", RELEASING: "In corso", NOT_YET_RELEASED: "In arrivo", CANCELLED: "Cancellato", HIATUS: "In pausa" };
   const GENRE_IT = {
     Action: "Azione", Adventure: "Avventura", Comedy: "Commedia", Drama: "Drammatico", Ecchi: "Ecchi", Fantasy: "Fantasy",
@@ -63,6 +66,9 @@
     { id: "explorer", g: "旅", name: "Esploratore", desc: "Prova titoli di 10 generi diversi", val: s => s.c.genres, goal: 10 },
     { id: "collector", g: "蔵", name: "Collezionista", desc: "Metti 100 titoli in lista", val: s => s.c.titles, goal: 100 },
   ];
+  BADGES.splice(BADGES.findIndex(b => b.id === "films") + 1, 0,
+    { id: "films50", g: "銀", name: "Grande schermo", desc: "Guarda 50 film", val: s => s.c.films, goal: 50 },
+    { id: "shows5", g: "幕", name: "Prima serata", desc: "Completa 5 serie TV", val: s => s.c.shows, goal: 5 });
   const SKINS = [
     { id: "sakura", name: "Sakura", sw: ["#BF2753", "#FF8FAB"] },
     { id: "oceano", name: "Oceano", sw: ["#095A8A", "#7CC8F5"], req: { level: 3 } },
@@ -99,12 +105,12 @@
   const shortTitle = e => e.titleText.length > 32 ? e.titleText.slice(0, 30).trim() + "…" : e.titleText;
   const isManga = m => m.type === "MANGA" || m.type === "MANHWA";
   // Per AniList è tutto MANGA: i titoli coreani e cinesi hanno una sezione propria
-  const SECTIONS = [["ANIME", "Anime"], ["MANGA", "Manga"], ["MANHWA", "Manhwa"]];
+  const sections = () => [["ANIME", "Anime"], ["MANGA", "Manga"], ["MANHWA", "Manhwa"], ...(tvOn() ? [["SHOW", "Serie"], ["FILM", "Film"]] : [])];
   const secOf = m => m.type === "MANGA" && ["KR", "CN", "TW"].includes(m.countryOfOrigin) ? "MANHWA" : m.type;
-  const segHTML = (attr, now) => `<div><div class="seg" role="group" aria-label="Tipo">${SECTIONS.map(([id, n]) => `<button type="button" data-${attr}="${id}" aria-pressed="${now === id}">${n}</button>`).join("")}</div></div>`;
+  const segHTML = (attr, now) => `<div><div class="seg" role="group" aria-label="Tipo">${sections().map(([id, n]) => `<button type="button" data-${attr}="${id}" aria-pressed="${now === id}">${n}</button>`).join("")}</div></div>`;
   const unit = (m, n) => isManga(m) ? (n === 1 ? "capitolo" : "capitoli") : (n === 1 ? "episodio" : "episodi");
   const unitShort = m => isManga(m) ? "cap." : "ep.";
-  const statusLabel = (st, m) => STATUS[st] ? (isManga(m) ? STATUS[st].m : STATUS[st].a) : "";
+  const statusLabel = (st, m) => m.type === "FILM" && st === "COMPLETED" ? "Visto" : STATUS[st] ? (isManga(m) ? STATUS[st].m : STATUS[st].a) : "";
   const formatLabel = m => {
     if (m.type === "MANGA" && m.format === "MANGA") return m.countryOfOrigin === "KR" ? "Manhwa" : m.countryOfOrigin === "CN" ? "Manhua" : "Manga";
     return FORMAT[m.format] || (m.type === "MANGA" ? "Manga" : "Anime");
@@ -122,8 +128,15 @@
     if (h > 0) return `tra ${h}h ${mi}m`;
     return `tra ${Math.max(1, mi)}m`;
   }
-  function airDate(ts) {
+  // Per serie e film si conosce il giorno, non l'ora
+  function when(a) {
+    if (!a.day) return countdown(a.airingAt - Date.now() / 1000);
+    const n = Math.round((a.airingAt - new Date().setHours(0, 0, 0, 0) / 1000) / 86400);
+    return n <= 0 ? "oggi" : n === 1 ? "domani" : `tra ${n} giorni`;
+  }
+  function airDate(ts, day) {
     const d = new Date(ts * 1000);
+    if (day) return d.toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
     return d.toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" }) + " alle " + d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
   }
   function currentSeason(date = new Date()) {
@@ -168,10 +181,13 @@
   let auth = load(AUTH_KEY, null);
   if (auth && auth.exp && Date.now() > auth.exp) auth = null;
   const libKey = () => auth ? `kioku.lib.v2.${auth.user.id}` : null;
-  const daysKey = () => auth ? `kioku.days.v1.${auth.user.id}` : null;
-  const newKey = () => auth ? `kioku.new.v1.${auth.user.id}` : null; // premi sbloccati e non ancora guardati
-  const seenKey = () => auth ? `kioku.seen.v1.${auth.user.id}` : null;
-  let lib = auth ? load(libKey(), {}) : {};
+  // Senza accesso livelli e premi valgono per le serie e i film di questo dispositivo
+  const who = () => auth ? auth.user.id : "locale";
+  const hasProfile = () => !!auth || Object.keys(tmLib()).length > 0;
+  const daysKey = () => `kioku.days.v1.${who()}`;
+  const newKey = () => `kioku.new.v1.${who()}`; // premi sbloccati e non ancora guardati
+  const seenKey = () => `kioku.seen.v1.${who()}`;
+  let lib = { ...(auth ? load(libKey(), {}) : {}), ...load(TV_KEY, {}) };
   // Modifiche non ancora inviate ad AniList: una coda per utente, così sopravvivono a un accesso scaduto.
   const queueKey = () => auth ? `kioku.queue.v2.${auth.user.id}` : null;
   let queue = auth ? load(queueKey(), {}) : {};
@@ -186,10 +202,10 @@
   let syncState = auth ? "idle" : "off"; // off | idle | syncing | ok | offline | err | auth
   let legacyCount = 0;
 
-  const ui = { tab: "discover", searchType: "ANIME", listType: "ANIME", listStatus: "CURRENT", q: "", genre: "", installHidden: false, skin: "sakura", frame: "none", mode: "auto", shelf: "trending" };
+  const ui = { tab: "discover", searchType: "ANIME", listType: "ANIME", listStatus: "CURRENT", q: "", genre: "", installHidden: false, skin: "sakura", frame: "none", mode: "auto", shelf: "trending", tv: true };
   Object.assign(ui, load(UI_KEY, {})); ui.q = ""; ui.genre = "";
   if (!["discover", "search", "list", "profile"].includes(ui.tab)) ui.tab = "discover";
-  const saveUi = () => store(UI_KEY, { tab: ui.tab, searchType: ui.searchType, listType: ui.listType, listStatus: ui.listStatus, installHidden: ui.installHidden, skin: ui.skin, frame: ui.frame, mode: ui.mode, shelf: ui.shelf });
+  const saveUi = () => store(UI_KEY, { tab: ui.tab, searchType: ui.searchType, listType: ui.listType, listStatus: ui.listStatus, installHidden: ui.installHidden, skin: ui.skin, frame: ui.frame, mode: ui.mode, shelf: ui.shelf, tv: ui.tv });
   const scrollPos = {};
   // Sezioni richiudibili: lo stato vive qui perché le viste vengono ricostruite spesso
   const openFolds = new Set();
@@ -199,7 +215,21 @@
     if (ev.target.open) openFolds.add(id); else openFolds.delete(id);
   }, true);
 
-  function saveLib() { if (libKey() && !store(libKey(), lib)) toast("Memoria del telefono piena"); }
+  function saveLib() {
+    if (libKey() && !store(libKey(), Object.fromEntries(Object.entries(lib).filter(([id]) => !isTmId(id))))) toast("Memoria del telefono piena");
+  }
+  // Serie e film esistono solo qui: si riparte sempre da ciò che è salvato e si cambiano solo i titoli indicati,
+  // così un'altra scheda rimasta aperta non cancella le aggiunte più recenti
+  function saveTv(ids) {
+    const all = load(TV_KEY, {});
+    for (const id of ids) if (lib[id]) all[id] = lib[id]; else delete all[id];
+    if (!store(TV_KEY, all)) toast("Memoria del telefono piena");
+    reloadTv(all);
+  }
+  function reloadTv(all = load(TV_KEY, {})) {
+    for (const id in lib) if (isTmId(id) && !all[id]) delete lib[id];
+    Object.assign(lib, all);
+  }
   const saveQueue = () => { if (queueKey()) store(queueKey(), queue); };
   const entries = () => Object.values(lib);
 
@@ -276,6 +306,7 @@
     ${["KR", "CN"].map(c => `${c}: Page(perPage: 30) { media(search: $s, type: MANGA, genre: $genre, sort: $sort, countryOfOrigin: ${c}, isAdult: false) { ${MEDIA} } }`).join(" ")}
   }`;
   async function searchMedia(sec, vars) {
+    if (sec === "SHOW" || sec === "FILM") return tmSearch(sec, vars);
     if (sec !== "MANHWA") return (await gql(Q_SEARCH, { type: sec, ...(sec === "MANGA" ? { country: "JP" } : {}), ...vars })).Page.media || [];
     const d = await gql(Q_SEARCH_MANHWA, vars), all = [...((d.KR && d.KR.media) || []), ...((d.CN && d.CN.media) || [])];
     return vars.s ? all : all.sort((a, b) => (b.popularity || 0) - (a.popularity || 0)).slice(0, 36);
@@ -302,6 +333,267 @@
     SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, progressVolumes: $progressVolumes, scoreRaw: $scoreRaw, notes: $notes) { id mediaId } }`;
   const M_DELETE = `mutation($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }`;
 
+  /* ================= serie TV e film =================
+     Serie da TVmaze, film da Wikipedia: nessuna chiave e nessun accesso. La lista sta solo su questo dispositivo
+     (kioku.tv.v1). I titoli prendono la stessa forma di quelli AniList, con id spostati in avanti per non confondersi. */
+  const SHOW0 = 1e9, FILM0 = 2e9;
+  const isTm = m => m.type === "SHOW" || m.type === "FILM";
+  const isTmId = id => +id >= SHOW0;
+  const tvOn = () => ui.tv !== false;
+  const tmLib = () => Object.fromEntries(Object.entries(lib).filter(([id]) => isTmId(id)));
+  const withTv = other => ({ ...other, ...tmLib() }); // cambia la lista AniList senza toccare serie e film
+  // Generi: dove esiste si usa lo stesso nome degli anime, così contano per medaglie e statistiche
+  const SHOW_GENRE = { "Science-Fiction": "Sci-Fi", Family: "Famiglia", History: "Storia", Medical: "Medico", Legal: "Legale", Food: "Cucina", Children: "Bambini", War: "Guerra", Espionage: "Spionaggio", Nature: "Natura", Travel: "Viaggi" };
+  const FILM_GENRE = [[/azione/, "Action"], [/avventura/, "Adventure"], [/commedia|comico/, "Comedy"], [/drammatic/, "Drama"], [/fantascienza/, "Sci-Fi"], [/fantastico|fantasy/, "Fantasy"], [/orrore|horror/, "Horror"], [/thriller/, "Thriller"], [/sentimental|romantic/, "Romance"], [/giallo/, "Mystery"], [/poliziesc|gangster|noir/, "Crime"], [/animazione/, "Animazione"], [/guerra/, "Guerra"], [/western/, "Western"], [/musical/, "Music"], [/documentari/, "Documentario"], [/storico/, "Storia"], [/biografic/, "Biografico"], [/sportiv/, "Sports"]];
+  const TM_SEARCH = {
+    SHOW: [["Drama", "Drammatico"], ["Comedy", "Commedia"], ["Crime", "Crime"], ["Sci-Fi", "Fantascienza"], ["Thriller", "Thriller"], ["Action", "Azione"], ["Fantasy", "Fantasy"], ["Mystery", "Mistero"], ["Romance", "Romantico"], ["Horror", "Horror"], ["Adventure", "Avventura"], ["Famiglia", "Famiglia"], ["Storia", "Storia"], ["Medico", "Medico"]],
+    FILM: [["Film d'azione", "Azione"], ["Film commedia", "Commedia"], ["Film drammatici", "Drammatico"], ["Film thriller", "Thriller"], ["Film di fantascienza", "Fantascienza"], ["Film fantastici", "Fantastico"], ["Film horror", "Horror"], ["Film sentimentali", "Romantico"], ["Film d'avventura", "Avventura"], ["Film d'animazione statunitensi", "Animazione"], ["Film gialli", "Giallo"], ["Film polizieschi", "Poliziesco"], ["Film storici", "Storico"], ["Film biografici", "Biografico"], ["Film musicali", "Musical"], ["Film western", "Western"]],
+  };
+  const tmMemo = new Map();
+  async function tm(url, ttl = 60 * 60e3) {
+    const hit = tmMemo.get(url); if (hit && Date.now() - hit.t < ttl) return hit.data;
+    for (let i = 0; ; i++) {
+      let res;
+      try { res = await fetch(url); } catch { if (i === 1) throw new Error("offline"); await wait(800); continue; }
+      if (res.status === 429 && i < 2) { await wait(Math.min(8, +res.headers.get("retry-after") || 3) * 1000); continue; }
+      if (res.status === 429) throw new Error("Troppe ricerche di seguito: riprova tra un minuto.");
+      if (res.status === 404) throw new Error("Titolo non trovato");
+      if (!res.ok) throw new Error("Errore " + res.status);
+      const data = await res.json(); tmMemo.set(url, { t: Date.now(), data }); return data;
+    }
+  }
+  const dayTs = d => d ? new Date(d + "T00:00:00").getTime() / 1000 : 0; // conta il giorno, non l'ora
+  const uniq = list => [...new Map(list.map(m => [m.id, m])).values()];
+
+  /* --- serie: TVmaze --- */
+  const TVM = "https://api.tvmaze.com/";
+  const tvGenres = g => [...new Set((g || []).map(x => SHOW_GENRE[x] || x))];
+  // Gli anime stanno già nella loro sezione, con AniList
+  const notAnime = x => !(x.genres || []).includes("Anime") && !(x.type === "Animation" && x.language === "Japanese");
+  function showMedia(x) {
+    const by = x.network || x.webChannel;
+    return {
+      id: SHOW0 + x.id, type: "SHOW", format: "SHOW", title: { userPreferred: x.name || "Senza titolo", native: "" },
+      coverImage: { large: (x.image && x.image.medium) || "" }, bannerImage: "", genres: [...(x.type === "Animation" ? ["Animazione"] : []), ...tvGenres(x.genres)],
+      seasonYear: x.premiered ? +x.premiered.slice(0, 4) : null, averageScore: (x.rating && Math.round(x.rating.average * 10)) || null,
+      studios: { nodes: by ? [{ name: by.name }] : [] },
+    };
+  }
+  // Le serie più seguite, già pronte in serie.json: [id, titolo, locandina, generi, anno, voto]
+  async function showIndex() {
+    return (await tm("serie.json", 24 * 3600e3)).map(([id, name, pic, genres, year, vote]) => showMedia({ id, name, image: { medium: `https://static.tvmaze.com/uploads/images/medium_portrait/${pic}` }, genres, premiered: year ? year + "-" : "", rating: { average: vote / 10 } }));
+  }
+  const similarShows = (all, genres, skip) => all.filter(m => !skip(m.id)).map((m, i) => [m, m.genres.reduce((n, g) => n + (genres[g] || 0), 0) / Math.sqrt(m.genres.length || 1) * (1 - i / all.length / 2)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+
+  /* --- film: Wikipedia italiana, con locandina e data di uscita da quella inglese --- */
+  const wiki = (lang, params) => tm(`https://${lang}.wikipedia.org/w/api.php?${new URLSearchParams({ action: "query", format: "json", formatversion: 2, origin: "*", ...params })}`);
+  const pagesOf = d => ((d.query && d.query.pages) || []).filter(p => !p.missing).sort((a, b) => (a.index || 0) - (b.index || 0));
+  const FILM_Q = { prop: "description|langlinks|pageimages", lllang: "en", lllimit: 500, piprop: "thumbnail", pithumbsize: 640, pilicense: "any", pilimit: 50 };
+  const thumb = p => p && p.thumbnail ? p.thumbnail.source.split("?")[0] : "";
+  const enTitle = p => p.langlinks && p.langlinks[0] ? p.langlinks[0].title : "";
+  const isFilmPage = p => /^(?!personagg|att(?:ore|rice)|regista|serie\b|list|elenc|filmografi)(?:\S+\s){0,3}(?:film|cortometraggio|mediometraggio|lungometraggio|documentario)\b/i.test(p.description || ""); // "film del 2014…", non "attore di film"
+  async function enFilms(titles, text) {
+    const out = new Map(); if (!titles.length) return out;
+    let d; try { d = await wiki("en", { prop: "pageimages" + (text ? "|revisions" : ""), titles: titles.slice(0, 50).join("|"), redirects: 1, piprop: "thumbnail", pithumbsize: 330, pilicense: "any", pilimit: 50, ...(text ? { rvprop: "content", rvslots: "main", rvsection: 0 } : {}) }); }
+    catch { return out; } // senza locandina inglese resta l'immagine di quella italiana
+    const by = new Map(pagesOf(d).map(p => [p.title, p])), to = new Map([...(d.query.normalized || []), ...(d.query.redirects || [])].map(x => [x.from, x.to]));
+    for (const t of titles) { let x = t; for (let i = 0; i < 3 && to.has(x); i++) x = to.get(x); if (by.has(x)) out.set(t, by.get(x)); }
+    return out;
+  }
+  function filmMedia(p, en) {
+    const still = thumb(p), wide = p.thumbnail && p.thumbnail.width > p.thumbnail.height, y = (p.description || "").match(/\b(18|19|20)\d\d\b/);
+    return {
+      id: FILM0 + p.pageid, type: "FILM", format: "MOVIE", episodes: 1, page: p.title,
+      title: { userPreferred: p.title.replace(/ \((?:[^()]*\b)?film\b[^()]*\)$/i, ""), native: "" },
+      coverImage: { large: thumb(en) || still }, bannerImage: wide ? still : "", genres: [], seasonYear: y ? +y[0] : null, averageScore: null,
+    };
+  }
+  async function filmList(pages) {
+    const list = pages.filter(isFilmPage).slice(0, 50), en = await enFilms(list.map(enTitle).filter(Boolean));
+    return uniq(list.map(p => filmMedia(p, en.get(enTitle(p)))));
+  }
+  const filmSearch = async (q, more) => filmList(pagesOf(await wiki("it", { ...FILM_Q, generator: "search", gsrnamespace: 0, gsrlimit: 40, gsrsearch: "hastemplate:Film " + q, ...more })));
+  const plain = s => s.replace(/<!--[\s\S]*?-->|<ref[^>]*\/>|<ref[\s\S]*?<\/ref>/g, "").replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1").replace(/'{2,}|<[^>]+>|\{\{[^}]*\}\}/g, "").trim();
+  const wikiField = (text, name) => { const m = text.match(new RegExp(`^\\s*\\|\\s*${name}\\s*=([\\s\\S]*?)(?=^\\s*\\|\\s*[^=|\\n]+=|^\\s*\\}\\})`, "im")); return m ? m[1] : ""; };
+  // {{Film date|2026|12|2|Venezia|2026|12|18|Italy}}: vale la data italiana, altrimenti l'uscita nelle sale americane o l'ultima
+  function filmDate(text) {
+    const m = text.match(/\{\{\s*(?:film|release|start) date([^}]*)/i); if (!m) return "";
+    const a = m[1].split("|").map(x => plain(x)).filter(x => x && !/^\w+\s*=/.test(x)), list = [];
+    for (let i = 0; i < a.length; i++) if (/^(18|19|20)\d\d$/.test(a[i]) && /^\d{1,2}$/.test(a[i + 1] || "") && /^\d{1,2}$/.test(a[i + 2] || "")) { list.push({ d: `${a[i]}-${a[i + 1].padStart(2, "0")}-${a[i + 2].padStart(2, "0")}`, at: /^\d{4}$/.test(a[i + 3] || "") ? "" : a[i + 3] || "" }); i += 2; }
+    const x = list.find(x => /ital/i.test(x.at)) || list.find(x => /united states|^us/i.test(x.at)) || list[list.length - 1];
+    return x ? x.d : "";
+  }
+
+  async function tmSearch(type, { s, genre }) {
+    if (type === "SHOW") {
+      if (s) return (await tm(TVM + "search/shows?q=" + encodeURIComponent(s))).map(x => x.show).filter(notAnime).map(showMedia);
+      return (await showIndex()).filter(m => !genre || m.genres.includes(genre)).slice(0, 60);
+    }
+    if (genre) return filmSearch(`incategory:"${genre}"`, { gsrsort: "incoming_links_desc", gsrlimit: 50 });
+    if (!s) { // le pagine più lette ieri su Wikipedia, tenendo solo i film
+      const d = await wiki("it", { prop: "description|langlinks", lllang: "en", lllimit: 500, generator: "mostviewed", gpvimlimit: 500, list: "mostviewed", pvimlimit: 500 });
+      const seen = new Map(((d.query && d.query.mostviewed) || []).map(x => [x.title, x.count]));
+      return filmList(pagesOf(d).sort((a, b) => (seen.get(b.title) || 0) - (seen.get(a.title) || 0)));
+    }
+    const q = s.replace(/["*?~:\\/|!()[\]{}<>]|(^|\s)-/g, " ").replace(/\s+/g, " ").trim(); if (!q) return [];
+    const found = await filmSearch(q);
+    if (found.length >= 5 || q.split(" ").pop().length < 3) return found;
+    return uniq([...found, ...await filmSearch(q + "*").catch(() => [])]); // parola ancora incompleta
+  }
+  function seasonPos(e, n) {
+    let left = n;
+    for (const s of e.seasons || []) { if (left <= s.count) return { s: s.n, ep: left }; left -= s.count; }
+    return null;
+  }
+  // "ep. 5", "cap. 12", "stag. 2 ep. 5"
+  function progText(e, n) {
+    const p = e.type === "SHOW" && n > 0 && (e.seasons || []).length > 1 && seasonPos(e, n);
+    return p ? `stag. ${p.s} ep. ${p.ep}` : `${unitShort(e)} ${n}`;
+  }
+  function progLong(e, n) {
+    const p = e.type === "SHOW" && n > 0 && (e.seasons || []).length > 1 && seasonPos(e, n);
+    return p ? `Stagione ${p.s}, episodio ${p.ep}` : `${isManga(e) ? "Capitolo" : "Episodio"} ${n}`;
+  }
+  async function tmDetail(id, brief) {
+    const now = Date.now() / 1000;
+    if (+id < FILM0) {
+      const d = await tm(`${TVM}shows/${+id - SHOW0}?embed[]=episodes&embed[]=cast`), m = showMedia(d), em = d._embedded || {};
+      const eps = (em.episodes || []).filter(e => e.season > 0 && e.number), count = new Map(); // gli speciali non contano
+      for (const e of eps) count.set(e.season, (count.get(e.season) || 0) + 1);
+      m.seasons = [...count].sort((a, b) => a[0] - b[0]).map(([n, c]) => ({ n, count: c }));
+      const out = e => e.airdate && dayTs(e.airdate) <= now, over = d.status === "Ended", next = eps.findIndex(e => e.airdate && dayTs(e.airdate) > now);
+      m.aired = eps.reduce((last, e, i) => out(e) ? i + 1 : last, 0);
+      m.episodes = over ? eps.length || null : null; // una serie in corso non si "finisce"
+      m.status = over ? "FINISHED" : m.aired ? "RELEASING" : "NOT_YET_RELEASED";
+      m.duration = d.averageRuntime || d.runtime || null;
+      m.nextAiringEpisode = next >= 0 ? { episode: next + 1, airingAt: dayTs(eps[next].airdate), day: true } : null;
+      m.description = plain(d.summary || "").replace(/&amp;/g, "&");
+      m.characters = { nodes: [...new Map((em.cast || []).map(c => [c.person.id, c.person])).values()].slice(0, 12).map(p => ({ name: { full: p.name }, image: { medium: (p.image && p.image.medium) || "" } })) };
+      m.siteUrl = /^https:\/\/www\.tvmaze\.com\//.test(d.url) ? d.url : "";
+      const like = brief ? [] : similarShows(await showIndex().catch(() => []), Object.fromEntries(m.genres.map(g => [g, 1])), x => x === m.id).slice(0, 15);
+      m.recommendations = { nodes: like.map(x => ({ mediaRecommendation: x })) };
+      return m;
+    }
+    const p = pagesOf(await wiki("it", { ...FILM_Q, prop: FILM_Q.prop + "|extracts|revisions", pageids: +id - FILM0, exintro: 1, explaintext: 1, rvprop: "content", rvslots: "main", rvsection: 0 }))[0];
+    if (!p) throw new Error("Titolo non trovato");
+    const like = brief ? [] : filmSearch(`morelikethis:"${p.title.replace(/"/g, "")}"`, { gsrlimit: 16 }).catch(() => []);
+    const en = (await enFilms([enTitle(p)].filter(Boolean), true)).get(enTitle(p)), src = x => (x && x.revisions && x.revisions[0].slots.main.content) || "";
+    const m = filmMedia(p, en), a = src(p), b = src(en), out = dayTs(filmDate(b));
+    const kinds = ["genere", "genere 2", "genere 3", "genere 4"].map(k => plain(wikiField(a, k)).toLowerCase()).join(" ");
+    m.genres = FILM_GENRE.filter(([re]) => re.test(kinds)).map(x => x[1]);
+    m.seasonYear = m.seasonYear || +(wikiField(a, "anno uscita").match(/\d{4}/) || [0])[0] || null;
+    m.duration = +(wikiField(a, "durata").match(/\d+/) || wikiField(b, "runtime").match(/\d+/) || [0])[0] || null;
+    m.status = (out ? out > now : m.seasonYear > new Date().getFullYear()) ? "NOT_YET_RELEASED" : "FINISHED";
+    m.nextAiringEpisode = out > now ? { episode: 1, airingAt: out, day: true } : null;
+    m.studios = { nodes: [] };
+    m.description = (p.extract || "").trim().replace(/^(.{1,100}?)\s\(.*?\)\s(?=(?:è|sarà|fu)\s)/, "$1 "); // via la pronuncia tra parentesi
+    m.cast = wikiField(a, "attori").split("\n").filter(l => /^\s*\*/.test(l)).map(l => plain(l.replace(/^\s*\*+/, "")).split(/:| \(/)[0].trim()).filter(Boolean).slice(0, 10);
+    m.siteUrl = "https://it.wikipedia.org/wiki/" + encodeURIComponent(p.title.replace(/ /g, "_"));
+    m.recommendations = { nodes: (await like).filter(x => x.id !== m.id).slice(0, 15).map(x => ({ mediaRecommendation: x })) };
+    return m;
+  }
+  // Consigliati a partire dai titoli della lista, altrimenti quelli del momento
+  async function tmRecs(type) {
+    const seeds = recSeeds(type).map(id => lib[id]).filter(Boolean).slice(0, 5); let items = [];
+    if (seeds.length && type === "SHOW") {
+      const w = {}; for (const e of seeds) for (const g of e.genres || []) w[g] = (w[g] || 0) + 1;
+      items = similarShows(await showIndex(), w, id => lib[id]);
+    } else if (seeds.length) {
+      const names = seeds.map(e => (e.page || "").replace(/["|]/g, "")).filter(Boolean);
+      if (names.length) items = await filmSearch(`morelikethis:"${names.join("|")}"`).catch(e => { if (e.message === "offline") throw e; return []; });
+    }
+    items = items.filter(m => !lib[m.id]).slice(0, 30);
+    const personal = items.length >= 6;
+    if (items.length < 12) items = uniq([...items, ...(await tmSearch(type, {})).filter(m => !lib[m.id])]).slice(0, 40);
+    return { items, personal };
+  }
+  // Serie in corso e film in arrivo: ogni 12 ore si guarda se c'è qualcosa di nuovo
+  let tmBusy = false;
+  function withDetail(e, m) {
+    const n = { ...e, ...snapshotMedia(m) };
+    if (n.type === "SHOW" && n.status === "COMPLETED" && !n.progress) n.progress = latestOf(n) || 0; // segnata completata prima che arrivassero gli episodi
+    return n;
+  }
+  async function refreshTv(force) {
+    if (!tvOn() || tmBusy) return;
+    const list = entries().filter(e => isTm(e) && (force || Date.now() - (e.checked || 0) > 12 * 3600e3) && !(["FINISHED", "CANCELLED"].includes(e.mediaStatus))).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20);
+    if (!list.length) return;
+    tmBusy = true; let any = false;
+    for (const e of list) {
+      try { const m = await tmDetail(e.id, true); await wait(400); remember([m]); if (lib[e.id]) { lib[e.id] = withDetail(lib[e.id], m); saveTv([e.id]); any = true; } }
+      catch (err) { if (err.message !== "Titolo non trovato") break; }
+    }
+    tmBusy = false;
+    if (any) { if ((ui.tab === "list" || ui.tab === "discover") && detailEl.hidden) refreshViews(); }
+  }
+  // Scaffali di Scopri, separati da quelli di AniList: se uno non risponde l'altro resta
+  const tvShelf = {};
+  async function loadTvShelf(type) {
+    const s = tvShelf[type] = { loading: true };
+    try { s.items = remember(await tmSearch(type, {})); } catch (e) { s.err = e; }
+    s.loading = false;
+    if (ui.tab === "discover" && ui.shelf === type && $("#shelf")) { const box = $("#shelf"), row = box.querySelector(".tabs"), x = row ? row.scrollLeft : 0; box.innerHTML = shelfHTML(); const r2 = box.querySelector(".tabs"); if (r2) r2.scrollLeft = x; settleTabs(); }
+  }
+
+  /* --- copia della lista: esporta e importa --- */
+  function exportTv() {
+    const list = Object.values(tmLib());
+    if (!list.length) { toast("Non hai ancora serie o film"); return; }
+    const name = `kioku-serie-e-film-${dayKey()}.json`, file = new File([JSON.stringify({ app: "kioku", version: 1, date: new Date().toISOString(), days: [...activeDays()], titles: list }, null, 1)], name, { type: "application/json" });
+    if ((isIOS() || isAndroid()) && navigator.canShare && navigator.canShare({ files: [file] })) { navigator.share({ files: [file] }).then(() => markCopied(), () => {}); return; }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10e3); markCopied(); toast("Copia scaricata");
+  }
+  function markCopied() { store("kioku.tv.copy", Date.now()); if (ui.tab === "profile" && detailEl.hidden) { const y = window.scrollY; render(); window.scrollTo(0, y); } }
+  // Il file può essere stato modificato da chiunque: ogni titolo si ricostruisce campo per campo
+  function cleanEntry(x) {
+    if (!x || typeof x !== "object" || !["SHOW", "FILM"].includes(x.type)) return null;
+    const film = x.type === "FILM", id = x.id;
+    if (!Number.isInteger(id) || id <= (film ? FILM0 : SHOW0) || id >= (film ? FILM0 : SHOW0) + 1e9) return null;
+    const num = (v, max) => typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.min(Math.floor(v), max) : 0;
+    const str = (v, n) => typeof v === "string" ? v.slice(0, n) : "", pic = v => typeof v === "string" && /^https:\/\/(static\.tvmaze\.com|(upload|thumb)\.wikimedia\.org)\/[\w./%(),!:;=@+~-]+$/.test(v) ? v : "";
+    const allowed = film ? ["PLANNING", "COMPLETED"] : STATUS_ORDER.concat("REPEATING");
+    if (!allowed.includes(x.status) || !str(x.titleText, 300)) return null;
+    const a = x.airing && typeof x.airing === "object" && num(x.airing.airingAt, 1e11) ? { episode: num(x.airing.episode, 1e5), airingAt: num(x.airing.airingAt, 1e11), day: true } : null;
+    const total = film ? 1 : num(x.total, 1e5) || null, p = film ? +(x.status === "COMPLETED") : num(x.progress, 1e5);
+    return {
+      id, type: x.type, format: film ? "MOVIE" : "SHOW", titleText: str(x.titleText, 300), cover: pic(x.cover), banner: pic(x.banner),
+      genres: (Array.isArray(x.genres) ? x.genres : []).filter(g => typeof g === "string").slice(0, 10).map(g => g.slice(0, 40)),
+      total, progress: total ? Math.min(p, total) : p, status: x.status, score: num(x.score, 10), notes: str(x.notes, 5000),
+      duration: num(x.duration, 1e4) || null, mediaStatus: MSTATUS[x.mediaStatus] ? x.mediaStatus : "FINISHED", year: num(x.year, 9999) || "", averageScore: num(x.averageScore, 100) || null, airing: a,
+      ...(film ? {} : { aired: num(x.aired, 1e5), seasons: (Array.isArray(x.seasons) ? x.seasons : []).slice(0, 200).map(s => ({ n: num(s && s.n, 1e4), count: num(s && s.count, 1e4) })).filter(s => s.n && s.count) }),
+      ...(film ? { page: str(x.page, 300) } : {}), volumes: 0, entryId: null, checked: 0, addedAt: num(x.addedAt, 9e15), updatedAt: Math.min(num(x.updatedAt, 9e15), Date.now()),
+    };
+  }
+  async function importTv(file) {
+    let list, days;
+    try { if (file.size > 20e6) throw 0; const d = JSON.parse(await file.text()); if (d.app !== "kioku" || !Array.isArray(d.titles)) throw 0; list = d.titles; days = Array.isArray(d.days) ? d.days : []; }
+    catch { toast("Questo file non è una copia di Kioku"); return; }
+    reloadTv();
+    const ids = [];
+    let add = 0, upd = 0, same = 0, bad = 0;
+    for (const x of list) {
+      const e = cleanEntry(x); if (!e) { bad++; continue; }
+      const old = lib[e.id];
+      if (old && old.updatedAt >= e.updatedAt) { same++; continue; }
+      if (old) upd++; else add++;
+      lib[e.id] = e; ids.push(e.id);
+    }
+    const today = dayKey();
+    store(daysKey(), [...new Set([...activeDays(), ...days.filter(x => typeof x === "string" && /^20\d\d-\d\d-\d\d$/.test(x) && x <= today)])].sort().slice(-800));
+    saveTv(ids); keepStorage(); checkRewards(false); render(); refreshTv(false);
+    toast([add ? `${add} ${add === 1 ? "titolo aggiunto" : "titoli aggiunti"}` : "", upd ? `${upd} ${upd === 1 ? "aggiornato" : "aggiornati"}` : "", bad ? `${bad} non validi` : ""].filter(Boolean).join(", ") || (same ? "La tua lista è già aggiornata" : "La copia è vuota"));
+  }
+  const keepStorage = () => { try { navigator.storage.persist().catch(() => {}); } catch {} };
+  function tvFoldHTML() {
+    const list = Object.values(tmLib()), last = load("kioku.tv.copy", 0);
+    return foldHTML("tv", "Serie TV e film", list.length ? `${list.length} in lista` : "", `<p class="hint-small">Restano solo su questo dispositivo, senza accesso. Per non perderli o portarli su un altro, esporta una copia e importala lì.${isIOS() && !isStandalone() ? " Su iPhone installa prima Kioku nella schermata Home: Safari può cancellare i dati dei siti che non apri da un po'." : ""}</p>
+      <div class="btnrow"><button type="button" class="btn mini-btn" data-action="tv-export">${ICON.share}Esporta</button><button type="button" class="btn mini-btn" data-action="tv-import">${ICON.download}Importa</button></div>
+      ${list.length ? `<p class="hint-small">${last ? `Ultima copia: ${new Date(last).toLocaleDateString("it-IT", { day: "numeric", month: "long", year: "numeric" })}.` : "Non hai ancora fatto una copia."}</p>` : ""}
+      <div class="btnrow"><button type="button" class="btn mini-btn ghost" data-action="tv-toggle">${ui.tv === false ? "Mostra serie e film" : "Nascondi serie e film"}</button></div>
+      <p class="hint-small">Serie da <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a>, film da <a href="https://it.wikipedia.org" target="_blank" rel="noopener">Wikipedia</a>, con licenza <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.it" target="_blank" rel="noopener">CC BY-SA</a>.</p>`);
+  }
+
   /* ================= account AniList ================= */
   function authorizeUrl() {
     return CFG.anilistClientId ? `https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(CFG.anilistClientId)}&response_type=token` : "";
@@ -316,10 +608,11 @@
       const v = d.Viewer;
       auth = { token, exp: Date.now() + 360 * 864e5, user: { id: v.id, name: v.name, avatar: (v.avatar && (v.avatar.large || v.avatar.medium)) || "", url: v.siteUrl } };
       store(AUTH_KEY, auth);
+      store(daysKey(), [...new Set([...activeDays(), ...load("kioku.days.v1.locale", [])])].sort().slice(-800)); // i giorni già contati senza accesso restano
     } catch (e) {
       throw new Error(e.message === "auth" ? "Codice non valido o scaduto. Riprova da \"Apri AniList\"." : "Non riesco a contattare AniList. Controlla la connessione.");
     }
-    lib = load(libKey(), {});
+    lib = withTv(load(libKey(), {}));
     queue = load(queueKey(), {}); touched.clear();
     syncState = "idle";
     await pullLibrary();
@@ -328,13 +621,13 @@
     initSeenSilently();
   }
   function logout() {
-    auth = null; lib = {}; queue = {};
+    auth = null; lib = withTv({}); queue = {};
     try { localStorage.removeItem(AUTH_KEY); } catch {}
     syncState = "off"; checkLegacy(); render();
   }
   function handleAuthExpired() {
     if (!auth) return;
-    auth = null; lib = {}; queue = {}; syncState = "off"; // la coda resta salvata per il prossimo accesso
+    auth = null; lib = withTv({}); queue = {}; syncState = "off"; // la coda resta salvata per il prossimo accesso
     try { localStorage.removeItem(AUTH_KEY); } catch {}
     toast("Accesso scaduto: accedi di nuovo con AniList");
     setTimeout(render, 0);
@@ -377,7 +670,7 @@
       }
       // stesso caso dopo una ricarica: il titolo appena aggiunto non deve sparire
       for (const [id, e] of Object.entries(lib)) if (!next[id] && e.updatedAt > startedAt - FRESH) next[id] = e;
-      lib = next; saveLib();
+      lib = withTv(next); saveLib();
       setSync(Object.keys(queue).length ? "syncing" : "ok");
       if (Object.keys(queue).length) scheduleFlush(200);
       checkRewards(false);
@@ -487,11 +780,12 @@
       id: m.id, type: m.type, format: m.format, countryOfOrigin: m.countryOfOrigin, titleText: titleOf(m),
       cover: coverOf(m), banner: m.bannerImage || "", genres: m.genres || [], total: totalOf(m),
       duration: m.duration || null, mediaStatus: m.status, year: yearOf(m), averageScore: m.averageScore || null,
-      airing: m.nextAiringEpisode ? { episode: m.nextAiringEpisode.episode, airingAt: m.nextAiringEpisode.airingAt } : null,
+      airing: m.nextAiringEpisode ? { episode: m.nextAiringEpisode.episode, airingAt: m.nextAiringEpisode.airingAt, ...(m.nextAiringEpisode.day ? { day: true } : {}) } : null,
+      ...(m.seasons ? { seasons: m.seasons, aired: m.aired } : {}), ...(m.page ? { page: m.page } : {}), ...(isTm(m) && m.description !== undefined ? { checked: Date.now() } : {}),
     };
   }
   function setEntry(m, patch, opts = {}) {
-    if (!auth) { openLoginSheet(); return null; }
+    if (!auth && !isTmId(m.id)) { openLoginSheet(); return null; }
     const before = opts.silent ? null : computeStats();
     const prev = lib[m.id];
     const base = prev || { ...(m.title ? snapshotMedia(m) : m), status: "PLANNING", progress: 0, volumes: 0, score: 0, notes: "", addedAt: Date.now(), entryId: null };
@@ -499,8 +793,8 @@
     const e = { ...base, ...fresh, ...patch, updatedAt: Date.now() };
     if (e.total && e.progress > e.total) e.progress = e.total;
     if (e.progress < 0) e.progress = 0;
-    lib[m.id] = e; saveLib();
-    if (!opts.noSync) enqueue(m.id, "save", { score: "score" in patch, notes: "notes" in patch, volumes: "volumes" in patch });
+    lib[m.id] = e; if (isTmId(m.id)) saveTv([m.id]); else saveLib();
+    if (isTmId(m.id)) { if (!prev) keepStorage(); } else if (!opts.noSync) enqueue(m.id, "save", { score: "score" in patch, notes: "notes" in patch, volumes: "volumes" in patch });
     markActiveToday();
     if (before) {
       const after = computeStats();
@@ -511,8 +805,8 @@
   }
   function removeEntry(id) {
     const e = lib[id]; if (!e) return;
-    delete lib[id]; saveLib();
-    enqueue(id, "delete", { entryId: e.entryId || null });
+    delete lib[id]; if (isTmId(id)) saveTv([id]); else saveLib();
+    if (!isTmId(id)) enqueue(id, "delete", { entryId: e.entryId || null });
     checkRewards(false);
   }
 
@@ -520,7 +814,7 @@
     const e = lib[id]; if (!e) return;
     if (!canPlus(e)) {
       const last = latestOf(e);
-      toast(e.total && e.progress >= e.total || e.status === "COMPLETED" ? "Lo hai già finito" : last ? `Sei in pari: è uscito fino ${isManga(e) ? "al" : "all'"}${isManga(e) ? " " : ""}${unitShort(e)} ${last}` : "Non è ancora uscito");
+      toast(e.total && e.progress >= e.total || e.status === "COMPLETED" ? "Lo hai già finito" : last ? `Sei in pari: è uscito fino ${isManga(e) ? "al " : progText(e, last).startsWith("stag") ? "a " : "all'"}${progText(e, last)}` : "Non è ancora uscito");
       return;
     }
     const next = (e.progress || 0) + 1;
@@ -528,8 +822,8 @@
     if (e.status === "PLANNING" || e.status === "PAUSED" || e.status === "DROPPED") patch.status = "CURRENT";
     if (e.total && next >= e.total) { patch.progress = e.total; patch.status = "COMPLETED"; }
     const ne = setEntry(e, patch); if (!ne) return;
-    if (ne.status === "COMPLETED" && e.status !== "COMPLETED") toast(`${shortTitle(ne)} completato!`, ne._xp);
-    else toast(`${shortTitle(ne)}, ${unitShort(ne)} ${ne.progress}`, ne._xp);
+    if (ne.status === "COMPLETED" && e.status !== "COMPLETED") toast(`${shortTitle(ne)} ${ne.type === "FILM" ? "visto" : "completato"}!`, ne._xp);
+    else toast(`${shortTitle(ne)}, ${progText(ne, ne.progress)}`, ne._xp);
     refreshViews();
   }
 
@@ -546,12 +840,17 @@
   }
   // null = non si sa
   function latestOf(e) {
+    if (isTm(e)) {
+      if (e.airing && e.airing.airingAt * 1000 <= Date.now()) return e.airing.episode;
+      if (e.mediaStatus === "NOT_YET_RELEASED") return 0;
+      return e.total || e.aired || null;
+    }
     if (e.mediaStatus === "NOT_YET_RELEASED") return 0;
     if (e.type === "ANIME" && e.airing) return e.airing.airingAt * 1000 <= Date.now() ? e.airing.episode : e.airing.episode - 1;
     if (e.mediaStatus === "FINISHED" && e.total) return e.total;
     const g = latest[e.id]; return g && g.n ? (e.total ? Math.min(g.n, e.total) : g.n) : null;
   }
-  const needsLatest = e => e.mediaStatus !== "NOT_YET_RELEASED" && !(e.type === "ANIME" && e.airing) && !(e.mediaStatus === "FINISHED" && e.total);
+  const needsLatest = e => !isTm(e) && e.mediaStatus !== "NOT_YET_RELEASED" && !(e.type === "ANIME" && e.airing) && !(e.mediaStatus === "FINISHED" && e.total);
   async function fetchLatest(list, force) {
     const ids = list.filter(e => needsLatest(e) && (force || !latest[e.id] || Date.now() - latest[e.id].t > LATEST_TTL)).map(e => e.id).slice(0, 15);
     if (!ids.length) return false;
@@ -572,8 +871,8 @@
     latestBusy = false;
   }
   async function refreshAiring(force) {
-    refreshLatest(force);
-    const ids = entries().filter(e => e.status === "CURRENT" || e.status === "PLANNING" || e.mediaStatus === "RELEASING" || e.mediaStatus === "NOT_YET_RELEASED")
+    refreshLatest(force); refreshTv(force);
+    const ids = entries().filter(e => !isTm(e) && (e.status === "CURRENT" || e.status === "PLANNING" || e.mediaStatus === "RELEASING" || e.mediaStatus === "NOT_YET_RELEASED"))
       .sort((a, b) => airingRank(a) - airingRank(b) || b.updatedAt - a.updatedAt).map(e => e.id).slice(0, 50);
     if (!ids.length) return;
     const last = load("kioku.refresh", 0);
@@ -592,9 +891,8 @@
   }
 
   /* ================= ricompense: calcolo ================= */
-  function activeDays() { return new Set(daysKey() ? load(daysKey(), []) : []); }
+  function activeDays() { return new Set(load(daysKey(), [])); }
   function markActiveToday() {
-    if (!daysKey()) return;
     const s = activeDays(); const k = dayKey();
     if (!s.has(k)) { s.add(k); store(daysKey(), [...s].sort().slice(-800)); }
   }
@@ -632,13 +930,14 @@
   const xpForLevel = L => 50 * L * (L - 1);
   const levelFor = xp => Math.max(1, Math.floor((1 + Math.sqrt(1 + 4 * xp / 50)) / 2));
   function computeStats() {
-    const c = { eps: 0, chaps: 0, titles: 0, completed: 0, films: 0, rated: 0, manhwa: 0, minutes: 0, gDone: {}, gAll: {}, genres: 0 };
+    const c = { eps: 0, chaps: 0, titles: 0, completed: 0, films: 0, shows: 0, rated: 0, manhwa: 0, minutes: 0, gDone: {}, gAll: {}, genres: 0 };
     let xp = 0;
     const gset = new Set();
     for (const e of entries()) {
       c.titles++; xp += XP.inList;
       const p = e.progress || 0;
       if (e.type === "ANIME") { c.eps += p; xp += p * XP.episode; c.minutes += p * (e.duration || 24); }
+      else if (isTm(e)) { if (e.type === "SHOW") c.eps += p; xp += p * XP.episode; c.minutes += p * (e.duration || (e.type === "FILM" ? 110 : 45)); }
       else { c.chaps += p; xp += p * XP.chapter; }
       if (e.score > 0) { c.rated++; xp += XP.rated; }
       if (e.type === "MANGA" && e.countryOfOrigin === "KR" && (p > 0 || e.status === "COMPLETED")) c.manhwa++;
@@ -647,6 +946,7 @@
       if (e.status === "COMPLETED") {
         c.completed++; xp += XP.completed;
         if (e.format === "MOVIE") c.films++;
+        if (e.type === "SHOW") c.shows++;
         (e.genres || []).forEach(g => { c.gDone[g] = (c.gDone[g] || 0) + 1; });
       }
     }
@@ -659,7 +959,7 @@
     s.into = xp - xpForLevel(level);
     s.need = xpForLevel(level + 1) - xpForLevel(level);
     s.rank = RANKS.filter(r => level >= r[0]).pop()[1];
-    s.kept = new Set((seenKey() && (load(seenKey(), null) || {}).unlocks) || []); // un premio guadagnato resta tuo
+    s.kept = new Set((load(seenKey(), null) || {}).unlocks || []); // un premio guadagnato resta tuo
     s.badges = new Set(BADGES.filter(b => b.val(s) >= b.goal).map(b => b.id));
     s.unlocks = new Set([...SKINS, ...FRAMES].filter(u => isUnlocked(u, s)).map(u => u.id));
     s.mascot = MASCOT.filter(m => level >= m.level).length - 1;
@@ -689,8 +989,8 @@
     if (next) return `Al livello ${next[0].req.level} ricevi: ${next[1]} ${next[0].name}`;
     return s.unlocks.size < SKINS.length + FRAMES.length ? "I prossimi premi arrivano con le medaglie" : "Hai sbloccato tutti i temi e le cornici";
   }
-  const newRewards = () => newKey() ? load(newKey(), []) : [];
-  function setNewRewards(ids) { if (newKey()) store(newKey(), ids); markNew(); }
+  const newRewards = () => load(newKey(), []);
+  function setNewRewards(ids) { store(newKey(), ids); markNew(); }
   function markNew() {
     const b = document.querySelector('.tabbar [data-tab="profile"]'), has = newRewards().length > 0;
     b.classList.toggle("has-new", has);
@@ -698,11 +998,9 @@
   }
 
   function initSeenSilently() {
-    if (!seenKey()) return;
     if (!load(seenKey(), null)) checkRewards(false);
   }
   function checkRewards(celebrate, s = computeStats()) {
-    if (!seenKey()) return;
     const seen = load(seenKey(), null);
     const now = { level: s.level, badges: [...s.badges], unlocks: [...s.unlocks], mascot: s.mascot };
     if (!seen) { store(seenKey(), now); setNewRewards([...SKINS, ...FRAMES].filter(u => u.req && s.unlocks.has(u.id)).map(u => u.id)); return; }
@@ -719,7 +1017,7 @@
   const skinVars = k => `--a:${k.sw[0]};--b:${k.sw[1]}`;
   // Miniatura dell'app con i colori veri del tema
   const previewHTML = k => `<span class="pv${k.id === "sakura" ? "" : k.id === "lavanda" ? " lavanda" : " tinted"}" style="${skinVars(k)}" aria-hidden="true"><i class="pv-t"></i><i class="pv-c"></i><i class="pv-l"></i><i class="pv-l"></i><i class="pv-b"></i></span>`;
-  const frameNow = () => { const f = FRAMES.find(x => x.id === ui.frame); return f && auth && isUnlocked(f, computeStats()) ? f.id : "none"; };
+  const frameNow = () => { const f = FRAMES.find(x => x.id === ui.frame); return f && hasProfile() && isUnlocked(f, computeStats()) ? f.id : "none"; };
   function mascotSVG(stage, size = 120) {
     const gold = stage >= 3;
     const body = stage === 0 ? "var(--card-2)" : gold ? "#FFC94A" : "var(--accent)";
@@ -748,7 +1046,7 @@
     </svg>`;
   }
   function avatarHTML(size = 76) {
-    const img = auth && auth.user && auth.user.avatar ? `<img src="${esc(auth.user.avatar)}" alt="">` : `<span class="ava-ph">${esc((auth && auth.user && auth.user.name || "?").slice(0, 1).toUpperCase())}</span>`;
+    const img = auth && auth.user && auth.user.avatar ? `<img src="${esc(auth.user.avatar)}" alt="">` : `<span class="ava-ph">${esc((auth && auth.user && auth.user.name || "Kioku").slice(0, 1).toUpperCase())}</span>`;
     return `<span class="ava" data-frame="${frameNow()}" style="--s:${size}px">${img}</span>`;
   }
   function badgeHTML(b, s) {
@@ -806,7 +1104,7 @@
   darkMq.addEventListener("change", () => applySkin());
   function applySkin() {
     document.documentElement.dataset.mode = ui.mode === "auto" ? (darkMq.matches ? "dark" : "light") : ui.mode;
-    const s = auth ? computeStats() : null;
+    const s = hasProfile() ? computeStats() : null;
     const skin = SKINS.find(x => x.id === ui.skin);
     const ok = skin && (!skin.req || (s && isUnlocked(skin, s)));
     document.documentElement.dataset.skin = ok ? skin.id : "sakura";
@@ -841,7 +1139,7 @@
     const score = m.averageScore || (e && e.averageScore);
     const onlyProgress = opts.progress && e;
     const bar = onlyProgress && e.total ? `<span class="mini-bar"><span style="width:${Math.min(100, Math.round(e.progress / e.total * 100))}%"></span></span>` : "";
-    const sub = onlyProgress ? `${unitShort(e)} ${e.progress}${e.total ? " di " + e.total : ""}`
+    const sub = onlyProgress && isTm(e) && e.airing && !canPlus(e) ? `${progText(e, e.airing.episode)} ${when(e.airing)}` : onlyProgress ? `${progText(e, e.progress)}${e.total && e.type !== "SHOW" ? " di " + e.total : ""}`
       : "";
     const meta = onlyProgress ? "" : [score ? "★\u00a0" + (score / 10).toFixed(1).replace(".", ",") : "", yearOf(m) || (e && e.year)].filter(Boolean).map(x => `<span>${x}</span>`).join("");
     return `<button type="button" class="poster" data-open="${m.id}">
@@ -893,7 +1191,7 @@
   }
 
   function levelChip() {
-    const s = auth ? computeStats() : null;
+    const s = hasProfile() ? computeStats() : null;
     const lantern = `<span class="hang">${mascotSVG(s ? s.mascot : 1, 54)}</span>`;
     if (!s) return `<button type="button" class="lvl-chip" data-action="login"><b class="link">Accedi</b>${lantern}</button>`;
     return `<button type="button" class="lvl-chip" data-tab-go="profile" aria-label="Livello ${s.level}, ${s.streak} giorni di fila, vai al profilo">
@@ -901,11 +1199,12 @@
   }
   // C'è un prossimo episodio già uscito (o un prossimo capitolo) da segnare?
   const canPlus = e => { const last = latestOf(e); return e.status !== "COMPLETED" && !(e.total && e.progress >= e.total) && !(last !== null && e.progress >= last); };
-  const SHELVES = [["trending", "Di tendenza"], ["season", "Questa stagione"], ["upcoming", "In arrivo"], ["manga", "Manga"], ["manhwa", "Manhwa"], ["topAnime", "Anime più amati"], ["topManga", "Manga più amati"]];
+  const shelves = () => [["trending", "Di tendenza"], ["season", "Questa stagione"], ["upcoming", "In arrivo"], ["manga", "Manga"], ["manhwa", "Manhwa"], ["topAnime", "Anime più amati"], ["topManga", "Manga più amati"], ...(tvOn() ? [["SHOW", "Serie TV"], ["FILM", "Film"]] : [])];
 
   // In alto una cosa sola: il prossimo episodio da vedere, o un titolo da scoprire
   function homeTopHTML() {
-    const current = entries().filter(e => e.status === "CURRENT" || e.status === "REPEATING").sort((a, b) => b.updatedAt - a.updatedAt);
+    const mine = entries().filter(e => tvOn() || !isTm(e));
+    const current = mine.filter(e => e.status === "CURRENT" || e.status === "REPEATING").sort((a, b) => b.updatedAt - a.updatedAt);
     const next = current.find(canPlus);
     const file = next && fileForNext(next);
     const others = current.filter(e => e !== next).slice(0, 15);
@@ -914,7 +1213,7 @@
       focus = `<section class="focus pad">
         <button type="button" class="cov" data-open="${next.id}" aria-label="Apri ${esc(next.titleText)}">${next.cover ? `<img src="${esc(next.cover)}" alt="">` : ""}</button>
         <div class="tx"><p class="why">Riprendi da qui</p><h2>${esc(next.titleText)}</h2>
-          <p>${isManga(next) ? "Capitolo" : "Episodio"} ${next.progress + 1}${next.total ? " di " + next.total : ""}</p>
+          <p>${progLong(next, next.progress + 1)}${next.total && next.type !== "SHOW" ? " di " + next.total : ""}</p>
           ${file ? `<button type="button" class="btn primary" data-read="${file.id}">${ICON.book}${file.page > 0 ? "Riprendi" : "Leggi"}</button>` : `<button type="button" class="btn primary" data-plus="${next.id}">${ICON.check}Segna ${isManga(next) ? "letto" : "visto"}</button>`}</div>
       </section>`;
     } else {
@@ -926,14 +1225,17 @@
           <button type="button" class="btn primary" data-open="${m.id}">Scopri di più</button></div>
       </section>`;
     }
-    const planned = entries().filter(e => e.status === "PLANNING").sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 15);
+    const planned = mine.filter(e => e.status === "PLANNING").sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 15);
     return focus + railHTML("Continua anche", others.map(e => mediaCache.get(e.id) || e), { progress: true }) + railHTML("Da iniziare", planned.map(e => mediaCache.get(e.id) || e), { plain: true });
   }
   function shelfHTML() {
-    if (!SHELVES.some(s => s[0] === ui.shelf)) ui.shelf = "trending";
-    const items = (discoverData[ui.shelf] && discoverData[ui.shelf].media) || [];
-    return `<div class="tabs" role="group" aria-label="Categoria">${SHELVES.map(([id, name]) => `<button type="button" data-shelf="${id}" aria-pressed="${ui.shelf === id}">${name}</button>`).join("")}</div>
-      <div class="grid pad" style="margin-top:20px">${items.map(m => posterHTML(m)).join("")}</div>`;
+    if (!shelves().some(s => s[0] === ui.shelf)) ui.shelf = "trending";
+    const tv = ui.shelf === "SHOW" || ui.shelf === "FILM", st = tv && tvShelf[ui.shelf];
+    if (tv && !st) loadTvShelf(ui.shelf);
+    const items = tv ? (st && st.items) || [] : (discoverData && discoverData[ui.shelf] && discoverData[ui.shelf].media) || [];
+    const body = tv && st && st.err ? errorHTML(st.err, "retry-shelf") : tv && !(st && st.items) ? `<div class="pad" style="margin-top:20px">${skeletonGrid(9)}</div>` : `<div class="grid pad" style="margin-top:20px">${items.map(m => posterHTML(m)).join("")}</div>`;
+    return `<div class="tabs" role="group" aria-label="Categoria">${shelves().map(([id, name]) => `<button type="button" data-shelf="${id}" aria-pressed="${ui.shelf === id}">${name}</button>`).join("")}</div>
+      ${body}`;
   }
   function renderDiscover() {
     const top = `<header class="topbar home"><h1 class="logo">Kioku</h1>${levelChip()}</header>`;
@@ -954,9 +1256,11 @@
   async function loadRecs(type) {
     const ids = recSeeds(type), key = (auth ? auth.user.id : "-") + ":" + [...ids].sort().join();
     const old = recs[type];
-    if (old && old.key === key && (old.items || old.loading)) return;
+    if (old && old.key === key && (old.items || old.loading || old.err)) return; // dopo un errore si riprova solo dal pulsante o riaprendo Cerca
     const rec = recs[type] = { key, loading: true };
     try {
+      if (type === "SHOW" || type === "FILM") { const x = await tmRecs(type); rec.personal = x.personal; rec.items = remember(x.items); }
+      else {
       const points = new Map(), found = new Map();
       if (ids.length) {
         const d = await gql(Q_RECS, { ids }, { ttl: 60 * 60e3 }).catch(e => { if (e.message === "offline") throw e; return null; });
@@ -972,6 +1276,7 @@
         for (const x of await searchMedia(type, { sort: ["TRENDING_DESC"] })) if (!found.has(x.id) && !lib[x.id] && items.length < 30) items.push(x);
       }
       rec.items = remember(items);
+      }
     } catch (e) { rec.err = e; }
     rec.loading = false;
     if (recs[type] === rec && ui.tab === "search" && ui.searchType === type && !ui.q && !ui.genre) renderSearchResults();
@@ -980,7 +1285,7 @@
     const box = $("#genres"); if (!box) return;
     box.hidden = !!ui.q;
     const x = box.firstElementChild ? box.firstElementChild.scrollLeft : 0;
-    box.innerHTML = `<div class="tabs" role="group" aria-label="Genere">${["", ...SEARCH_GENRES].map(g => `<button type="button" data-genre="${esc(g)}" aria-pressed="${ui.genre === g}">${g ? esc(GENRE_IT[g] || g) : "Consigliati"}</button>`).join("")}</div>`;
+    box.innerHTML = `<div class="tabs" role="group" aria-label="Genere">${[["", "Consigliati"], ...(TM_SEARCH[ui.searchType] || SEARCH_GENRES.map(g => [g, GENRE_IT[g] || g]))].map(([g, n]) => `<button type="button" data-genre="${esc(g)}" aria-pressed="${ui.genre === String(g)}">${esc(n)}</button>`).join("")}</div>`;
     box.firstElementChild.scrollLeft = x;
     settleTabs();
   }
@@ -1009,13 +1314,15 @@
       box.innerHTML = rec.err ? errorHTML(rec.err, "retry-recs") : `<div><h2 class="sec-t">${!rec.items ? "Cerco qualcosa per te" : rec.personal ? "Consigliati per te" : "Popolari adesso"}</h2>${rec.personal ? `<p class="hint-small">In base ai titoli della tua lista</p>` : ""}</div>${rec.items ? `<div class="grid">${rec.items.map(m => posterHTML(m)).join("")}</div>` : skeletonGrid(9)}`;
       return;
     }
-    if (!searchResults.length) { box.innerHTML = `<div class="msg"><h3>Nessun risultato</h3><p>Prova con il titolo originale o in inglese, oppure cerca in un'altra sezione.</p><div class="ext-links">${SECTIONS.filter(x => x[0] !== ui.searchType).map(([id, n]) => `<button type="button" class="btn" data-stype="${id}">Cerca in ${n}</button>`).join("")}</div></div>`; return; }
+    if (!searchResults.length) { box.innerHTML = `<div class="msg"><h3>Nessun risultato</h3><p>Prova con il titolo originale o in inglese, oppure cerca in un'altra sezione.</p><div class="ext-links">${sections().filter(x => x[0] !== ui.searchType).map(([id, n]) => `<button type="button" class="btn" data-stype="${id}">Cerca in ${n}</button>`).join("")}</div></div>`; return; }
     box.innerHTML = `<div class="grid">${searchResults.map(m => posterHTML(m)).join("")}</div>`;
   }
   function renderSearch() {
+    if (!sections().some(x => x[0] === ui.searchType)) ui.searchType = "ANIME";
+    for (const k in recs) if (recs[k].err) delete recs[k];
     view.innerHTML = `<header class="topbar col">
         <h1 class="page-title">Cerca</h1>
-        <label class="searchbox">${ICON.search}<input id="q" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="One Piece, Frieren, Solo Leveling…" value="${esc(ui.q)}"><span class="sr">Cerca un titolo</span></label>
+        <label class="searchbox">${ICON.search}<input id="q" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="${{ SHOW: "Breaking Bad, Dark, Gomorra…", FILM: "Interstellar, Perfetti sconosciuti…" }[ui.searchType] || "One Piece, Frieren, Solo Leveling…"}" value="${esc(ui.q)}"><span class="sr">Cerca un titolo</span></label>
         ${segHTML("stype", ui.searchType)}
       </header>
       <div id="genres"></div>
@@ -1029,51 +1336,53 @@
 
   /* --- la mia lista --- */
   function renderList() {
-    if (!auth) {
-      view.innerHTML = `<header class="topbar"><h1 class="page-title">La mia lista</h1></header><div class="pad" style="padding-top:20px">${loginCardHTML()}</div>`;
+    if (!sections().some(x => x[0] === ui.listType)) ui.listType = "ANIME";
+    const local = !!TM_SEARCH[ui.listType];
+    if (!auth && !local) {
+      view.innerHTML = `<header class="topbar${tvOn() ? " col" : ""}"><h1 class="page-title">La mia lista</h1>${tvOn() ? segHTML("ltype", ui.listType) : ""}</header><div class="pad" style="padding-top:20px">${loginCardHTML()}</div>`;
       return;
     }
     const type = ui.listType;
     const all = entries().filter(e => secOf(e) === type);
     const counts = Object.fromEntries(Object.keys(STATUS).map(s => [s, all.filter(e => e.status === s).length]));
-    const statuses = STATUS_ORDER.concat(counts.REPEATING ? ["REPEATING"] : []);
-    if (!statuses.includes(ui.listStatus)) ui.listStatus = "CURRENT";
+    const statuses = statusesOf(type).concat(counts.REPEATING ? ["REPEATING"] : []);
+    if (!statuses.includes(ui.listStatus)) ui.listStatus = statuses[0];
     const list = all.filter(e => e.status === ui.listStatus).sort((a, b) => b.updatedAt - a.updatedAt);
     const now = Date.now() / 1000;
-    const upcoming = type === "ANIME" ? entries().filter(e => e.type === "ANIME" && (e.status === "CURRENT" || e.status === "PLANNING" || e.status === "REPEATING") && e.airing && e.airing.airingAt > now).sort((a, b) => a.airing.airingAt - b.airing.airingAt) : [];
+    const upcoming = type === "ANIME" || local ? entries().filter(e => e.type === type && (e.status === "CURRENT" || e.status === "PLANNING" || e.status === "REPEATING") && e.airing && e.airing.airingAt > now).sort((a, b) => a.airing.airingAt - b.airing.airingAt) : [];
     const mk = st => `<button type="button" data-lstatus="${st}" aria-pressed="${ui.listStatus === st}">${esc(statusLabel(st, { type }))}<b>${counts[st]}</b></button>`;
 
     const rows = list.map(e => {
       const denom = e.total || latestOf(e) || 0;
       const p = denom ? Math.min(100, Math.round(e.progress / denom * 100)) : 0;
       const last = latestOf(e);
-      const behind = last !== null && (e.type === "ANIME" || e.mediaStatus !== "FINISHED") ? last - e.progress : 0;
+      const behind = last !== null && (!isManga(e) || e.mediaStatus !== "FINISHED") ? last - e.progress : 0;
       const sub = [];
       if (behind > 0 && (e.status === "CURRENT" || e.status === "REPEATING")) sub.push(`<span class="new">${behind} ${behind === 1 ? "nuovo" : "nuovi"}</span>`);
-      else if (e.airing && e.airing.airingAt > now) sub.push(`ep. ${e.airing.episode} ${countdown(e.airing.airingAt - now)}`);
+      else if (e.airing && e.airing.airingAt > now) sub.push(e.type === "FILM" ? `esce ${when(e.airing)}` : `${progText(e, e.airing.episode)} ${when(e.airing)}`);
       if (e.score) sub.push(`★ ${e.score}`);
       return `<div class="entry">
         <button type="button" class="cov" data-open="${e.id}" aria-label="Apri ${esc(e.titleText)}">${e.cover ? `<img src="${esc(e.cover)}" alt="" loading="lazy">` : ""}</button>
         <button type="button" class="mid" data-open="${e.id}">
           <span class="t">${esc(e.titleText)}</span>
-          <span class="sub">${isManga(e) ? "Capitolo" : "Episodio"} ${e.progress}${e.total ? " di " + e.total : ""}${sub.length ? ", " + sub.join(", ") : ""}</span>
-          ${denom && e.status !== "COMPLETED" && e.status !== "PLANNING" ? `<span class="bar${p >= 100 ? " full" : ""}"><span style="width:${p}%"></span></span>` : ""}
+          <span class="sub">${[e.type === "FILM" ? [e.year, e.duration ? e.duration + " min" : ""].filter(Boolean).join(", ") : `${e.type === "SHOW" && !e.progress ? "Da iniziare" : progLong(e, e.progress)}${e.total && e.type !== "SHOW" ? " di " + e.total : ""}`, ...sub].filter(Boolean).join(", ")}</span>
+          ${denom && e.type !== "FILM" && e.status !== "COMPLETED" && e.status !== "PLANNING" ? `<span class="bar${p >= 100 ? " full" : ""}"><span style="width:${p}%"></span></span>` : ""}
         </button>
-        ${canPlus(e) ? `<button type="button" class="plus" data-plus="${e.id}" aria-label="Segna il prossimo ${esc(unit(e, 1))} di ${esc(e.titleText)}">+1</button>` : `<span class="plus done" aria-hidden="true">${e.status === "COMPLETED" ? ICON.check : ICON.clock}</span>`}
+        ${canPlus(e) ? `<button type="button" class="plus" data-plus="${e.id}" aria-label="${e.type === "FILM" ? `Segna visto ${esc(e.titleText)}` : `Segna il prossimo ${esc(unit(e, 1))} di ${esc(e.titleText)}`}">${e.type === "FILM" ? ICON.check : "+1"}</button>` : `<span class="plus done" aria-hidden="true">${e.status === "COMPLETED" ? ICON.check : ICON.clock}</span>`}
       </div>`;
     }).join("");
 
     const emptyMsg = all.length === 0
-      ? `<div class="msg"><h3>Nessun ${SECTIONS.find(x => x[0] === type)[1].toLowerCase()} nella lista</h3><p>Cerca un titolo o sfoglia Scopri, poi tocca "Aggiungi alla lista" nella sua scheda.</p><button class="btn primary" type="button" data-tab-go="search">Cerca un titolo</button></div>`
+      ? `<div class="msg"><h3>${type === "SHOW" ? "Nessuna serie" : "Nessun " + sections().find(x => x[0] === type)[1].toLowerCase()} nella lista</h3><p>Cerca un titolo o sfoglia Scopri, poi tocca "Aggiungi alla lista" nella sua scheda.</p><button class="btn primary" type="button" data-tab-go="search">Cerca un titolo</button></div>`
       : `<div class="msg"><h3>Niente qui</h3><p>Nessun titolo in "${esc(statusLabel(ui.listStatus, { type }))}".</p></div>`;
 
     view.innerHTML = `<header class="topbar col">
-        <div class="row"><h1 class="page-title">La mia lista</h1><span class="sync" data-sync="${syncState}">${syncHTML()}</span></div>
+        <div class="row"><h1 class="page-title">La mia lista</h1>${local ? `<span class="hint-small">Su questo dispositivo</span>` : `<span class="sync" data-sync="${syncState}">${syncHTML()}</span>`}</div>
         ${segHTML("ltype", type)}
         <div class="tabs" role="group" aria-label="Stato">${statuses.map(mk).join("")}</div>
       </header>
-      ${legacyCount ? `<div class="install" style="margin-top:12px"><div><p><b>${legacyCount} titoli salvati solo su questo telefono</b></p><p>Importali sul tuo account AniList per non perderli.</p><button class="btn primary mini-btn" type="button" data-action="import-legacy">${importing ? "Importazione…" : "Importa ora"}</button></div></div>` : ""}
-      <div class="pad" style="padding-top:8px">${upcoming.length && ui.listStatus === "CURRENT" ? `<div class="fold-w" style="margin-bottom:26px">${foldHTML("upcoming", "Prossime uscite", countdown(upcoming[0].airing.airingAt - now), upcoming.map(e => `<button type="button" class="up" data-open="${e.id}"><span>${esc(e.titleText)}</span><span>ep. ${e.airing.episode} ${countdown(e.airing.airingAt - now)}</span></button>`).join(""))}</div>` : ""}</div>
+      ${legacyCount && !local ? `<div class="install" style="margin-top:12px"><div><p><b>${legacyCount} titoli salvati solo su questo telefono</b></p><p>Importali sul tuo account AniList per non perderli.</p><button class="btn primary mini-btn" type="button" data-action="import-legacy">${importing ? "Importazione…" : "Importa ora"}</button></div></div>` : ""}
+      <div class="pad" style="padding-top:8px">${upcoming.length && ui.listStatus === statuses[0] ? `<div class="fold-w" style="margin-bottom:26px">${foldHTML("upcoming", "Prossime uscite", when(upcoming[0].airing), upcoming.map(e => `<button type="button" class="up" data-open="${e.id}"><span>${esc(e.titleText)}</span><span>${e.type === "FILM" ? "" : progText(e, e.airing.episode) + " "}${when(e.airing)}</span></button>`).join(""))}</div>` : ""}</div>
       <div class="pad" style="padding-top:12px">${list.length ? `<div class="entries">${rows}</div>` : emptyMsg}</div>`;
     refreshAiring(false);
   }
@@ -1082,15 +1391,15 @@
   const MODES = { auto: "Automatico", light: "Chiaro", dark: "Scuro" };
   const modeHTML = () => `<div><div class="seg" role="group" aria-label="Luminosità">${Object.entries(MODES).map(([k, n]) => `<button type="button" data-mode-set="${k}" aria-pressed="${ui.mode === k}">${n}</button>`).join("")}</div></div>`;
   function renderProfile() {
-    if (!auth) {
+    if (!hasProfile()) {
       view.innerHTML = `<header class="topbar"><h1 class="page-title">Profilo</h1></header>
         <div class="pad profile">${loginCardHTML()}
-        ${foldHTML("look", "Aspetto", MODES[ui.mode], modeHTML())}${filesFoldHTML()}${foldHTML("install", "Installa l'app", "", installBanner(true))}
+        ${foldHTML("look", "Aspetto", MODES[ui.mode], modeHTML())}${filesFoldHTML()}${tvFoldHTML()}${foldHTML("install", "Installa l'app", "", installBanner(true))}
         <p class="fine" style="margin-top:24px">Kioku for AniList è un'app non ufficiale. Catalogo e liste da <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>.</p></div>`;
       return;
     }
     const s = computeStats();
-    const c = s.c;
+    const c = s.c, u = auth ? auth.user : { name: "Il tuo profilo" };
     const days = c.minutes / 1440;
     const rated = entries().filter(e => e.score > 0);
     const avg = rated.length ? (rated.reduce((a, e) => a + e.score, 0) / rated.length).toFixed(1).replace(".", ",") : "–";
@@ -1109,9 +1418,9 @@
         <span class="pv-w">${previewHTML(k)}${ok ? "" : `<span class="lk">${ICON.lock}</span>`}</span>
         <b>${esc(k.name)}</b><small>${on ? "In uso" : !ok ? esc(reqText(k)) : fresh.includes(k.id) ? '<span class="new">Nuovo</span>' : "Usa"}</small></button>`; }).join("")}</div>`;
     const frames = `<div class="swatches">${FRAMES.map(f => { const ok = isUnlocked(f, s), on = frameNow() === f.id; return `<button type="button" class="sw-btn ${on ? "on" : ""} ${ok ? "" : "locked"}" ${ok ? `data-frame="${f.id}" aria-pressed="${on}"` : `data-locked="${f.id}"`}>
-      <span class="ava mini" data-frame="${f.id}" style="--s:52px">${auth.user.avatar ? `<img src="${esc(auth.user.avatar)}" alt="">` : '<span class="ava-ph"></span>'}${ok ? "" : `<span class="lk">${ICON.lock}</span>`}</span>${esc(f.name)}<small>${on ? "In uso" : !ok ? esc(reqText(f)) : fresh.includes(f.id) ? '<span class="new">Nuova</span>' : "Usa"}</small></button>`; }).join("")}</div>`;
+      <span class="ava mini" data-frame="${f.id}" style="--s:52px">${u.avatar ? `<img src="${esc(u.avatar)}" alt="">` : '<span class="ava-ph"></span>'}${ok ? "" : `<span class="lk">${ICON.lock}</span>`}</span>${esc(f.name)}<small>${on ? "In uso" : !ok ? esc(reqText(f)) : fresh.includes(f.id) ? '<span class="new">Nuova</span>' : "Usa"}</small></button>`; }).join("")}</div>`;
     const stats = `<div class="stats">
-        <div class="big"><b>${nf(Math.floor(days))} giorni e ${Math.floor((days % 1) * 24)} ore</b>passati a guardare anime</div>
+        <div class="big"><b>${nf(Math.floor(days))} giorni e ${Math.floor((days % 1) * 24)} ore</b>passati a guardare</div>
         <div><b>${nf(c.eps)}</b>episodi visti</div><div><b>${nf(c.chaps)}</b>capitoli letti</div>
         <div><b>${c.completed}</b>titoli completati</div><div><b>${avg}</b>voto medio su ${rated.length}</div>
       </div>
@@ -1120,17 +1429,18 @@
         <li>Episodio visto<b>+${XP.episode}</b></li><li>Capitolo letto<b>+${XP.chapter}</b></li>
         <li>Titolo completato<b>+${XP.completed}</b></li><li>Voto a un titolo<b>+${XP.rated}</b></li>
         <li>Titolo aggiunto<b>+${XP.inList}</b></li><li>Ogni giorno in cui usi Kioku<b>+${XP.activeDay}</b></li></ul>`;
-    const account = `<p class="hint-small">La lista si sincronizza su tutti i dispositivi in cui accedi con questo account AniList.</p>
+    const account = !auth ? `<p class="hint-small">Serve solo per anime, manga e manhwa: la lista si salva sul tuo account AniList, gratis. Serie e film restano qui.</p>
+      <div class="btnrow"><button class="btn mini-btn" type="button" data-action="login">Accedi con AniList</button></div>` : `<p class="hint-small">La lista si sincronizza su tutti i dispositivi in cui accedi con questo account AniList.</p>
       <div class="btnrow"><button class="btn mini-btn" type="button" data-action="refresh">Aggiorna ora</button>
         ${auth.user.url ? `<a class="btn mini-btn ghost" href="${esc(auth.user.url)}" target="_blank" rel="noopener">Profilo AniList</a>` : ""}
         <button class="btn mini-btn danger" type="button" data-action="logout">Esci</button></div>`;
 
     const strip = view.querySelector(".themes"), stripX = strip ? strip.scrollLeft : 0;
-    view.innerHTML = `<header class="topbar"><h1 class="page-title">Profilo</h1><span class="sync" data-sync="${syncState}">${syncHTML()}</span></header>
+    view.innerHTML = `<header class="topbar"><h1 class="page-title">Profilo</h1>${auth ? `<span class="sync" data-sync="${syncState}">${syncHTML()}</span>` : ""}</header>
       <div class="pad profile">
         <section class="me">
           ${mascotSVG(s.mascot, 132)}
-          <div class="me-id">${avatarHTML(46)}<h2 class="me-name">${esc(auth.user.name)}</h2></div>
+          <div class="me-id">${avatarHTML(46)}<h2 class="me-name">${esc(u.name)}</h2></div>
           <div class="xpbar" role="progressbar" aria-valuemin="0" aria-valuemax="${s.need}" aria-valuenow="${s.into}" aria-label="Esperienza"><span style="width:${pct}%"></span></div>
           <p class="me-rank"><b>Livello ${s.level}</b>, ${esc(s.rank)}</p>
           <p class="me-next">${esc(nextRewardText(s))}</p>
@@ -1148,11 +1458,12 @@
         ${foldHTML("frames", "Cornici dell'avatar", `${FRAMES.filter(f => isUnlocked(f, s)).length} di ${FRAMES.length}`, frames)}
         ${foldHTML("medals", "Medaglie", `${gotCount} di ${BADGES.length}`, medals)}
         ${filesFoldHTML()}
+        ${tvFoldHTML()}
         ${foldHTML("stats", "Statistiche", "", stats)}
         ${foldHTML("xp", "Punti e livelli", `${nf(s.into)} / ${nf(s.need)} XP`, `<p class="hint-small">${nf(s.xp)} XP in tutto. Il tuo record è di ${s.best} giorni di fila.</p>` + rules)}
         ${isStandalone() ? "" : foldHTML("install", "Installa l'app", "", installBanner(true))}
-        ${foldHTML("account", "Account", esc(auth.user.name), account)}
-        <p class="fine" style="margin-top:24px">Kioku for AniList è un'app non ufficiale. Catalogo, copertine e liste da <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>. Le trame sono in inglese.</p>
+        ${foldHTML("account", "Account AniList", auth ? esc(u.name) : "Non collegato", account)}
+        <p class="fine" style="margin-top:24px">Kioku for AniList è un'app non ufficiale. Catalogo, copertine e liste da <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>. Le trame di anime e manga sono in inglese.</p>
       </div>`;
     view.querySelector(".themes").scrollLeft = stripX;
   }
@@ -1172,13 +1483,14 @@
     renderDetail(id, basic, !detailData);
     detailEl.scrollTop = 0;
     if (!detailData) {
-      gql(Q_DETAIL, { id }, { ttl: 60 * 60e3 }).then(d => {
+      (isTmId(id) ? tmDetail(id).then(m => ({ Media: m })) : gql(Q_DETAIL, { id }, { ttl: 60 * 60e3 })).then(d => {
         const m = d.Media; if (!m) throw new Error("Titolo non trovato");
         remember([m]);
         (m.relations && m.relations.edges || []).forEach(e => remember([e.node]));
         (m.recommendations && m.recommendations.nodes || []).forEach(n => n.mediaRecommendation && remember([n.mediaRecommendation]));
         mediaCache.set(m.id, m);
-        if (lib[m.id]) { lib[m.id] = { ...lib[m.id], ...snapshotMedia(m) }; saveLib(); }
+        if (lib[m.id] && isTmId(m.id)) { lib[m.id] = withDetail(lib[m.id], m); saveTv([m.id]); }
+        else if (lib[m.id]) { lib[m.id] = { ...lib[m.id], ...snapshotMedia(m) }; saveLib(); }
         fetchLatest([snapshotMedia(m)]).then(ok => { if (ok && detailStack[detailStack.length - 1] === id && lib[id] && document.activeElement.id !== "d-prog" && document.activeElement.id !== "d-notes") rerenderTrack(); }).catch(() => {});
         if (detailStack[detailStack.length - 1] === id) { detailData = m; renderDetail(id, m, false); }
       }).catch(err => {
@@ -1223,10 +1535,20 @@
     const total = totalOf(m) || (e && e.total);
     if (!e) {
       return `<div class="track-box new"><button type="button" class="btn primary wide" data-action="pick-status">${ICON.plus}Aggiungi alla lista</button>
-        ${auth ? "" : `<p class="hint-small">Serve un account AniList gratuito.</p>`}</div>`;
+        ${auth || isTm(m) ? "" : `<p class="hint-small">Serve un account AniList gratuito.</p>`}</div>`;
     }
     const st = STATUS[e.status] || STATUS.CURRENT, last = latestOf(e);
     const extra = [e.score ? `${e.score}/10` : "", e.notes ? "con note" : ""].filter(Boolean).join(", ") || "Aggiungi";
+    const vote = foldHTML("vote", "Voto e note", extra, `<div class="score-row" role="group" aria-label="Il tuo voto">${Array.from({ length: 10 }, (_, i) => `<button type="button" data-score="${i + 1}" class="${e.score === i + 1 ? "on" : ""}" aria-pressed="${e.score === i + 1}" aria-label="Voto ${i + 1}">${i + 1}</button>`).join("")}</div>
+        <div><label class="lab" for="d-notes">Note personali</label><textarea id="d-notes" class="notes" placeholder="Dove lo guardi, cosa ne pensi…">${esc(e.notes || "")}</textarea></div>`);
+    if (e.type === "FILM") return `<div class="track-box">
+      <div class="t-top"><button type="button" class="status-btn" data-action="pick-status"><span class="dot" style="background:${st.color}"></span>${esc(statusLabel(e.status, e))}${ICON.chev}</button></div>
+      ${e.status === "COMPLETED" ? "" : `<div class="film-cta">${last ? `<button type="button" class="btn primary wide" data-action="plus">${ICON.check}Segna visto</button>` : `<p class="hint-small">Non è ancora uscito.</p>`}</div>`}
+      ${vote}</div>`;
+    let from = 0;
+    const seasons = e.type === "SHOW" && (e.seasons || []).length > 1 ? foldHTML("seasons", "Stagioni", `${e.seasons.length}`, `<div class="files">${e.seasons.map((s, i) => {
+      const start = from, end = from += s.count, out = last === null ? end : Math.min(end, last), seen = Math.max(0, Math.min(e.progress, end) - start);
+      return `<div class="link-row"><p><b>Stagione ${s.n}</b><span>${seen} di ${s.count} episodi</span></p>${out <= start ? `<span>Non ancora uscita</span>` : e.progress >= out && out < end ? `<span>In pari</span>` : e.progress >= out ? `<span class="ck" aria-label="Vista">${ICON.check}</span>` : `<button type="button" class="btn mini-btn" data-season="${out}" aria-label="Segna vista la stagione ${s.n}">Segna vista</button>`}</div>`; }).join("")}</div>`) : "";
     return `<div class="track-box">
       <div class="t-top">
         <button type="button" class="status-btn" data-action="pick-status"><span class="dot" style="background:${st.color}"></span>${esc(statusLabel(e.status, e))}${ICON.chev}</button>
@@ -1236,11 +1558,10 @@
       </div>
       <div class="stepper">
         <button type="button" data-action="minus" aria-label="Meno uno">−</button>
-        <div class="val"><input id="d-prog" type="number" inputmode="numeric" min="0" ${total ? `max="${total}"` : ""} value="${e.progress}" aria-label="${isManga(e) ? "Capitoli letti" : "Episodi visti"}, tocca per scrivere il numero"><div class="of">${total ? "di " + total + " " + unit(e, total) : last ? `${isManga(e) ? "su circa" : "su"} ${last} usciti` : unit(e, 2) + (isManga(e) ? " letti" : " visti")}</div></div>
+        <div class="val"><input id="d-prog" type="number" inputmode="numeric" min="0" ${total ? `max="${total}"` : ""} value="${e.progress}" aria-label="${isManga(e) ? "Capitoli letti" : "Episodi visti"}, tocca per scrivere il numero"><div class="of">${total ? "di " + total + " " + unit(e, total) : last ? `${isManga(e) ? "su circa" : "su"} ${last} usciti` : unit(e, 2) + (isManga(e) ? " letti" : " visti")}</div>${e.type === "SHOW" && e.progress && (e.seasons || []).length > 1 ? `<div class="of">${progLong(e, e.progress)}</div>` : ""}</div>
         <button type="button" class="add" data-action="plus" aria-label="Più uno">+</button>
       </div>
-      ${foldHTML("vote", "Voto e note", extra, `<div class="score-row" role="group" aria-label="Il tuo voto">${Array.from({ length: 10 }, (_, i) => `<button type="button" data-score="${i + 1}" class="${e.score === i + 1 ? "on" : ""}" aria-pressed="${e.score === i + 1}" aria-label="Voto ${i + 1}">${i + 1}</button>`).join("")}</div>
-        <div><label class="lab" for="d-notes">Note personali</label><textarea id="d-notes" class="notes" placeholder="Dove lo guardi, cosa ne pensi…">${esc(e.notes || "")}</textarea></div>`)}
+      ${seasons}${vote}
     </div>`;
   }
 
@@ -1258,15 +1579,15 @@
     const total = m.title ? totalOf(m) : m.total;
     const facts = [
       formatLabel(m.title ? m : e || m), yearOf(m) || m.year,
-      (MSTATUS[m.title ? m.status : m.mediaStatus] || "").toLowerCase(),
-      total ? `${total} ${unit(m, total)}` : (isManga(m) && m.volumes ? `${m.volumes} volumi` : ""),
+      m.type === "FILM" && (m.status || m.mediaStatus) === "FINISHED" ? "" : (MSTATUS[m.title ? m.status : m.mediaStatus] || "").toLowerCase(),
+      m.type === "FILM" ? "" : m.type === "SHOW" && (m.seasons || []).length ? `${m.seasons.length} ${m.seasons.length === 1 ? "stagione" : "stagioni"}` : total ? `${total} ${unit(m, total)}` : (isManga(m) && m.volumes ? `${m.volumes} volumi` : ""),
       m.duration && !isManga(m) ? `${m.duration} min` : "",
-      m.averageScore ? `★\u00a0${(m.averageScore / 10).toFixed(1).replace(".", ",")} su AniList` : "",
+      m.averageScore ? `★\u00a0${(m.averageScore / 10).toFixed(1).replace(".", ",")} su ${isTm(m) ? "TVmaze" : "AniList"}` : "",
       m.studios && m.studios.nodes && m.studios.nodes.length ? m.studios.nodes.map(s => s.name).join(", ") : "",
     ].filter(Boolean).map(esc).join(", ");
     const now = Date.now() / 1000;
     const nae = m.nextAiringEpisode || m.airing;
-    const airing = nae && nae.airingAt > now ? `<p class="airing"><b>Episodio ${nae.episode} ${countdown(nae.airingAt - now)}</b>, ${esc(airDate(nae.airingAt))}</p>` : "";
+    const airing = nae && nae.airingAt > now ? `<p class="airing"><b>${m.type === "FILM" ? "Esce" : progLong(m, nae.episode)} ${when(nae)}</b>, ${esc(airDate(nae.airingAt, nae.day))}</p>` : "";
     const desc = isFull ? cleanDesc(m.description) : "";
 
     let rest = "";
@@ -1279,16 +1600,17 @@
       const lang = l => ({ Italian: 0, English: 1 })[l.language] ?? (l.language ? 3 : 2); // prima i siti in italiano, poi in inglese
       const watch = [...new Map((m.externalLinks || []).filter(l => l.type === "STREAMING" && /^https?:/.test(l.url)).sort((x, y) => lang(y) - lang(x)).map(l => [l.site, l])).values()].sort((x, y) => lang(x) - lang(y)).slice(0, 6);
       rest = `
-        ${desc ? `<section class="d-sec"><h3>Trama</h3><p class="desc clamp" id="desc">${esc(desc)}</p>${desc.length > 280 ? `<button class="link" type="button" data-action="more">Leggi tutto</button>` : ""}</section>` : ""}
+        ${desc ? `<section class="d-sec"><h3>${m.type === "FILM" ? "Il film" : "Trama"}</h3><p class="desc clamp" id="desc">${esc(desc)}</p>${desc.length > 280 ? `<button class="link" type="button" data-action="more">Leggi tutto</button>` : ""}</section>` : ""}
+        ${m.cast && m.cast.length ? `<section class="d-sec"><h3>Cast</h3><p>${esc(m.cast.join(", "))}</p></section>` : ""}
         ${trailer || watch.length ? `<section class="d-sec"><h3>${watch.length ? isManga(m) ? "Siti ufficiali" : "Dove guardarlo" : "Trailer"}</h3><div class="ext-links">
           ${trailer ? `<a class="btn mini-btn" href="${esc(trailer)}" target="_blank" rel="noopener">${ICON.play}Trailer</a>` : ""}
           ${watch.map(l => `<a class="btn mini-btn ghost" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.site)}</a>`).join("")}
         </div></section>` : ""}
-        ${chars.length ? `<section class="d-sec bleed"><h3 class="pad">Personaggi</h3><div class="scroller chars">${chars.map(c => `<div class="ch">${c.image && c.image.medium ? `<img src="${esc(c.image.medium)}" alt="" loading="lazy">` : '<span class="sk"></span>'}<span>${esc(c.name.full)}</span></div>`).join("")}</div></section>` : ""}
+        ${chars.length ? `<section class="d-sec bleed"><h3 class="pad">${isTm(m) ? "Cast" : "Personaggi"}</h3><div class="scroller chars">${chars.map(c => `<div class="ch">${c.image && c.image.medium ? `<img src="${esc(c.image.medium)}" alt="" loading="lazy">` : '<span class="sk"></span>'}<span>${esc(c.name.full)}</span></div>`).join("")}</div></section>` : ""}
         ${rels.length ? `<div class="bleed">${railHTML("Collegati", rels)}</div>` : ""}
         ${recs.length ? `<div class="bleed">${railHTML("Ti potrebbe piacere", recs)}</div>` : ""}
         ${e ? `<div class="d-sec"><button class="btn danger" type="button" data-action="remove" id="rm-btn">Rimuovi dalla lista</button></div>` : ""}
-        ${m.siteUrl ? `<p class="fine" style="margin-top:24px"><a href="${esc(m.siteUrl)}" target="_blank" rel="noopener">Vedi su AniList</a></p>` : ""}`;
+        ${m.siteUrl ? `<p class="fine" style="margin-top:24px"><a href="${esc(m.siteUrl)}" target="_blank" rel="noopener">Vedi su ${m.type === "SHOW" ? "TVmaze" : m.type === "FILM" ? "Wikipedia" : "AniList"}</a></p>` : ""}`;
     }
 
     detailEl.innerHTML = `<div class="detail-inner">
@@ -1328,11 +1650,11 @@
 
   let wantAdd = null;
   function openStatusSheet() {
-    if (!auth) { openLoginSheet(); wantAdd = detailStack[detailStack.length - 1]; return; }
     const m = currentDetailMedia(); if (!m) return;
+    if (!auth && !isTm(m)) { openLoginSheet(); wantAdd = detailStack[detailStack.length - 1]; return; }
     const e = lib[m.id];
     showSheet(`<h4>${esc(m.title ? titleOf(m) : m.titleText)}</h4>
-      ${STATUS_ORDER.map(s => `<button type="button" class="opt ${e && e.status === s ? "on" : ""}" data-setstatus="${s}"><span class="dot" style="background:${STATUS[s].color}"></span>${esc(statusLabel(s, m))}${e && e.status === s ? `<span class="ck">${ICON.check}</span>` : ""}</button>`).join("")}
+      ${statusesOf(m.type).map(s => `<button type="button" class="opt ${e && e.status === s ? "on" : ""}" data-setstatus="${s}"><span class="dot" style="background:${STATUS[s].color}"></span>${esc(statusLabel(s, m))}${e && e.status === s ? `<span class="ck">${ICON.check}</span>` : ""}</button>`).join("")}
       ${e ? `<button type="button" class="opt remove" data-action="remove-now">Rimuovi dalla lista</button>` : ""}`);
   }
   function openLoginSheet() {
@@ -1379,9 +1701,9 @@
   // Se la linguetta è vuota ma ci sono titoli altrove, apre la prima piena
   function fillListTab() {
     const of = t => entries().filter(e => secOf(e) === t);
-    if (!of(ui.listType).length) { const other = SECTIONS.find(x => of(x[0]).length); if (other) ui.listType = other[0]; }
+    if (!of(ui.listType).length) { const other = sections().find(x => of(x[0]).length); if (other) ui.listType = other[0]; }
     const all = of(ui.listType);
-    if (all.length && !all.some(e => e.status === ui.listStatus)) ui.listStatus = [...STATUS_ORDER, "REPEATING"].find(s => all.some(e => e.status === s));
+    if (all.length && !all.some(e => e.status === ui.listStatus)) ui.listStatus = [...statusesOf(ui.listType), "REPEATING"].find(s => all.some(e => e.status === s));
   }
   function applyStatus(st) {
     const m = currentDetailMedia(); if (!m) return;
@@ -1389,6 +1711,8 @@
     const total = (m.title ? totalOf(m) : m.total) || (e && e.total);
     const patch = { status: st };
     if (st === "COMPLETED" && total) patch.progress = total;
+    if (m.type === "SHOW" && st === "COMPLETED" && !total) patch.progress = latestOf(e || snapshotMedia(m)) || (e ? e.progress : 0);
+    if (m.type === "FILM") patch.progress = st === "COMPLETED" ? 1 : 0;
     const ne = setEntry(m.title ? m : e || m, patch); if (!ne) return;
     showInList(ne);
     closeSheet();
@@ -1667,6 +1991,7 @@
   layers.forEach(l => { l.tabIndex = -1; layerWatch.observe(l, { attributes: true, attributeFilter: ["hidden"] }); });
   // La linguetta scelta resta visibile, con una sfumatura dove c'è altro
   function settleTabs() {
+    document.querySelectorAll(".seg").forEach(row => { const on = row.querySelector('[aria-pressed="true"]'); if (on) row.scrollLeft = on.offsetLeft - row.offsetLeft - (row.clientWidth - on.offsetWidth) / 2; });
     document.querySelectorAll(".tabs").forEach(row => {
       const on = row.querySelector('[aria-pressed="true"]');
       if (on) { const a = on.offsetLeft - row.offsetLeft, over = a + on.offsetWidth + 56 - row.clientWidth; if (over > row.scrollLeft) row.scrollLeft = over; if (a - 40 < row.scrollLeft) row.scrollLeft = Math.max(0, a - 40); }
@@ -1708,7 +2033,7 @@
 
   document.addEventListener("click", async ev => {
     commitNote();
-    const el = ev.target.closest("[data-read],[data-file],[data-link],[data-linkto],[data-loose],[data-fkind],[data-open],[data-plus],[data-action],[data-tab-go],[data-stype],[data-ltype],[data-lstatus],[data-genre],[data-setstatus],[data-score],[data-shelf],[data-mode-set],[data-locked],button[data-skin],button[data-frame]");
+    const el = ev.target.closest("[data-read],[data-file],[data-link],[data-linkto],[data-loose],[data-fkind],[data-season],[data-open],[data-plus],[data-action],[data-tab-go],[data-stype],[data-ltype],[data-lstatus],[data-genre],[data-setstatus],[data-score],[data-shelf],[data-mode-set],[data-locked],button[data-skin],button[data-frame]");
     if (!el || el.disabled) return;
     if (el.closest("#celebrate") && !el.matches("[data-skin],[data-frame]")) return;
     const d = el.dataset;
@@ -1719,6 +2044,11 @@
     if (d.frame && el.tagName === "BUTTON") { ui.frame = d.frame; saveUi(); if (ui.tab === "profile" && detailEl.hidden) { const y = window.scrollY; render(); window.scrollTo(0, y); } toast("Cornice applicata"); return; }
     if (d.modeSet) { ui.mode = d.modeSet; saveUi(); const y = window.scrollY; render(); window.scrollTo(0, y); return; }
     if (d.shelf) { const box = $("#shelf"), x = box.querySelector(".tabs").scrollLeft; ui.shelf = d.shelf; saveUi(); box.innerHTML = shelfHTML(); box.querySelector(".tabs").scrollLeft = x; settleTabs(); return; }
+    if (d.season) {
+      const m = currentDetailMedia(), e = m && lib[m.id], n = +d.season; if (!e) return;
+      const ne = setEntry(e, { progress: n, status: e.total && n >= e.total ? "COMPLETED" : ["PLANNING", "PAUSED", "DROPPED"].includes(e.status) ? "CURRENT" : e.status });
+      if (ne) toast(`${shortTitle(ne)}, ${progText(ne, n)}`, ne._xp); rerenderTrack(); return;
+    }
     if (d.read) { startReading(+d.read); return; }
     if (d.file) { openFileSheet(+d.file); return; }
     if (d.link) { openLinkSheet(linkGroups[+d.link]); return; }
@@ -1728,7 +2058,7 @@
     if (d.plus) { plusOne(+d.plus); return; }
     if (d.open) { openDetail(d.open); return; }
     if (d.tabGo) { goTab(d.tabGo); return; }
-    if (d.stype) { ui.searchType = d.stype; saveUi(); searchResults = null; searchErr = null; render(); return; }
+    if (d.stype) { if (TM_SEARCH[d.stype] || TM_SEARCH[ui.searchType]) ui.genre = ""; ui.searchType = d.stype; saveUi(); searchResults = null; searchErr = null; render(); return; }
     if (d.ltype) { ui.listType = d.ltype; if (entries().some(e => secOf(e) === d.ltype)) fillListTab(); saveUi(); render(); return; }
     if (d.lstatus) { const x = el.parentNode.scrollLeft; ui.listStatus = d.lstatus; saveUi(); render(); const row = view.querySelector(".tabs"); row.scrollLeft = x; settleTabs(); return; }
     if ("genre" in d) { ui.genre = d.genre; ui.q = ""; const q = $("#q"); if (q) q.value = ""; runSearch(); window.scrollTo(0, 0); return; }
@@ -1748,6 +2078,10 @@
       case "add-files": rememberTitle(m); pickFiles(m.id); break;
       case "add-files-any": pickFiles(NOLINK); break;
       case "close-sheet": closeSheet(); break;
+      case "tv-export": exportTv(); break;
+      case "tv-import": $("#tv-input").click(); break;
+      case "tv-toggle": { ui.tv = ui.tv === false; saveUi(); const y = window.scrollY; render(); window.scrollTo(0, y); toast(ui.tv ? "Serie e film di nuovo visibili" : "Serie e film nascosti, la lista resta salvata"); break; }
+      case "retry-shelf": delete tvShelf[ui.shelf]; $("#shelf").innerHTML = shelfHTML(); settleTabs(); break;
       case "file-move": { const f = findFile(+d.id); if (f) openLinkSheet({ series: f.series || f.name, ids: [f.id] }); break; }
       case "file-unread": await (await loadFilesLib()).markUnread(+d.id); closeSheet(); loadFiles(); break;
       case "file-remove": {
@@ -1768,7 +2102,7 @@
       case "plus": if (e) plusOne(e.id); break;
       case "minus": if (e && e.progress > 0) { setEntry(e, { progress: e.progress - 1, status: e.status === "COMPLETED" ? "CURRENT" : e.status }); rerenderTrack(); } break;
       case "all-done": if (e && e.total) { const ne = setEntry(e, { progress: e.total, status: "COMPLETED" }); if (ne) toast(`${shortTitle(e)} completato!`, ne._xp); rerenderTrack(); } break;
-      case "catch-up": { const last = e && latestOf(e); if (!last) break; const ne = setEntry(e, { progress: last, ...(e.status === "PLANNING" ? { status: "CURRENT" } : {}) }); if (ne) toast(`${shortTitle(ne)}, ${unitShort(ne)} ${last}`, ne._xp); rerenderTrack(); break; }
+      case "catch-up": { const last = e && latestOf(e); if (!last) break; const ne = setEntry(e, { progress: last, ...(e.status === "PLANNING" ? { status: "CURRENT" } : {}) }); if (ne) toast(`${shortTitle(ne)}, ${progText(ne, last)}`, ne._xp); rerenderTrack(); break; }
       case "more": { const p = $("#desc"); if (p) { p.classList.remove("clamp"); el.remove(); } break; }
       case "remove": {
         if (!el.classList.contains("armed")) { el.classList.add("armed"); el.textContent = "Tocca di nuovo per rimuovere"; break; }
@@ -1786,6 +2120,8 @@
       case "refresh": await pullLibrary(); refreshAiring(true); fetchActivity(true); toast("Dati aggiornati"); break;
     }
   });
+
+  $("#tv-input").addEventListener("change", ev => { const f = ev.target.files[0]; ev.target.value = ""; if (f) importTv(f); });
 
   let noteTimer, pendingNote = null;
   function commitNote() {
@@ -1805,7 +2141,7 @@
       const patch = { progress: v };
       if (e.total && v >= e.total) { patch.progress = e.total; patch.status = "COMPLETED"; }
       else if (v > 0 && (e.status === "PLANNING" || e.status === "COMPLETED")) patch.status = "CURRENT";
-      const ne = setEntry(e, patch); if (ne && ne._xp > 0) toast(`${shortTitle(ne)}, ${unitShort(ne)} ${ne.progress}`, ne._xp);
+      const ne = setEntry(e, patch); if (ne && ne._xp > 0) toast(`${shortTitle(ne)}, ${progText(ne, ne.progress)}`, ne._xp);
       rerenderTrack();
     }
   });
@@ -1837,9 +2173,11 @@
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { commitNote(); return; }
+    reloadTv();
     refreshAiring(false);
     if (auth) { const last = load("kioku.pull", 0); if (Date.now() - last > 2 * 60e3) { store("kioku.pull", Date.now()); pullLibrary(); } }
   });
+  window.addEventListener("storage", ev => { if (ev.key !== TV_KEY) return; reloadTv(); if (detailEl.hidden && sheet.hidden && readerEl.hidden && ui.tab !== "search") { const y = window.scrollY; render(); window.scrollTo(0, y); } });
   window.addEventListener("online", () => { if (auth) scheduleFlush(300); });
 
   setInterval(() => { if (ui.tab === "list" && detailEl.hidden && sheet.hidden && readerEl.hidden) { const y = window.scrollY, row = view.querySelector(".tabs"), x = row ? row.scrollLeft : 0; renderList(); const row2 = view.querySelector(".tabs"); if (row2) row2.scrollLeft = x; settleTabs(); window.scrollTo(0, y); } }, 60e3);
@@ -1854,8 +2192,8 @@
   })();
   checkLegacy();
   render();
+  initSeenSilently();
   if (auth) {
-    initSeenSilently();
     store("kioku.pull", Date.now());
     pullLibrary().then(() => { if (Object.keys(queue).length) scheduleFlush(300); });
     fetchActivity(false);
