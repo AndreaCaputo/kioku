@@ -1,0 +1,1606 @@
+/* Kioku for AniList — tracker anime & manga.
+   Catalogo e liste: AniList GraphQL API (https://anilist.co). La lista di ogni utente è salvata sul suo account AniList. */
+(() => {
+  "use strict";
+
+  /* ================= costanti ================= */
+  const CFG = window.KIOKU_CONFIG || {};
+  const API = "https://graphql.anilist.co";
+  const AUTH_KEY = "kioku.auth.v1";
+  const LEGACY_LIB_KEY = "kioku.library.v1";
+  const UI_KEY = "kioku.ui.v1";
+  const QUEUE_KEY = "kioku.queue.v1";
+
+  const MEDIA = `id type format status episodes chapters volumes duration averageScore popularity countryOfOrigin
+    seasonYear startDate{year}
+    title{romaji english native userPreferred}
+    coverImage{large extraLarge color} bannerImage genres
+    nextAiringEpisode{episode airingAt}`;
+
+  const STATUS = {
+    CURRENT:   { a: "Sto guardando", m: "Sto leggendo", color: "var(--accent)" },
+    PLANNING:  { a: "Da vedere",      m: "Da leggere",   color: "var(--violet)" },
+    COMPLETED: { a: "Completato",     m: "Completato",   color: "var(--ok)" },
+    PAUSED:    { a: "In pausa",       m: "In pausa",     color: "var(--warn)" },
+    DROPPED:   { a: "Abbandonato",    m: "Abbandonato",  color: "var(--dim)" },
+    REPEATING: { a: "Lo riguardo",    m: "Lo rileggo",   color: "var(--violet)" },
+  };
+  const STATUS_ORDER = ["CURRENT", "PLANNING", "COMPLETED", "PAUSED", "DROPPED"];
+
+  const FORMAT = { TV: "Serie TV", TV_SHORT: "Corto", MOVIE: "Film", SPECIAL: "Special", OVA: "OVA", ONA: "ONA", MUSIC: "Video musicale", MANGA: "Manga", NOVEL: "Light novel", ONE_SHOT: "One shot" };
+  const MSTATUS = { FINISHED: "Concluso", RELEASING: "In corso", NOT_YET_RELEASED: "In arrivo", CANCELLED: "Cancellato", HIATUS: "In pausa" };
+  const GENRE_IT = {
+    Action: "Azione", Adventure: "Avventura", Comedy: "Commedia", Drama: "Drammatico", Ecchi: "Ecchi", Fantasy: "Fantasy",
+    Horror: "Horror", "Mahou Shoujo": "Mahou Shoujo", Mecha: "Mecha", Music: "Musica", Mystery: "Mistero",
+    Psychological: "Psicologico", Romance: "Romantico", "Sci-Fi": "Fantascienza", "Slice of Life": "Slice of life",
+    Sports: "Sport", Supernatural: "Soprannaturale", Thriller: "Thriller",
+  };
+  const SEARCH_GENRES = ["Action", "Romance", "Fantasy", "Comedy", "Drama", "Sci-Fi", "Slice of Life", "Mystery", "Horror", "Sports", "Psychological", "Supernatural", "Adventure", "Thriller", "Mecha", "Music"];
+
+  /* ================= ricompense: regole ================= */
+  const XP = { episode: 10, chapter: 4, inList: 5, rated: 5, completed: 100, activeDay: 15 };
+  const RANKS = [[1, "Spettatore curioso"], [3, "Apprendista otaku"], [5, "Divoratore di episodi"], [8, "Maratoneta"], [12, "Senpai della lista"], [16, "Sensei"], [20, "Leggenda vivente"], [30, "Kami di Kioku"]];
+  const BADGES = [
+    { id: "first", g: "初", name: "Primo passo", desc: "Aggiungi il primo titolo alla lista", val: s => s.c.titles, goal: 1 },
+    { id: "done1", g: "完", name: "Fine della storia", desc: "Completa il primo titolo", val: s => s.c.completed, goal: 1 },
+    { id: "done10", g: "十", name: "Dieci finali", desc: "Completa 10 titoli", val: s => s.c.completed, goal: 10 },
+    { id: "done50", g: "極", name: "Completista", desc: "Completa 50 titoli", val: s => s.c.completed, goal: 50 },
+    { id: "ep100", g: "百", name: "Cento episodi", desc: "Guarda 100 episodi", val: s => s.c.eps, goal: 100 },
+    { id: "ep1000", g: "千", name: "Mille episodi", desc: "Guarda 1.000 episodi", val: s => s.c.eps, goal: 1000 },
+    { id: "ch100", g: "読", name: "Lettore", desc: "Leggi 100 capitoli", val: s => s.c.chaps, goal: 100 },
+    { id: "ch1000", g: "書", name: "Biblioteca vivente", desc: "Leggi 1.000 capitoli", val: s => s.c.chaps, goal: 1000 },
+    { id: "streak3", g: "火", name: "Scintilla", desc: "Usa Kioku 3 giorni di fila", val: s => s.best, goal: 3 },
+    { id: "streak7", g: "炎", name: "Fiamma", desc: "Usa Kioku 7 giorni di fila", val: s => s.best, goal: 7 },
+    { id: "streak30", g: "焔", name: "Fuoco eterno", desc: "Usa Kioku 30 giorni di fila", val: s => s.best, goal: 30 },
+    { id: "romance", g: "恋", name: "Cuore tenero", desc: "Completa 5 titoli romantici", val: s => s.c.gDone.Romance || 0, goal: 5 },
+    { id: "horror", g: "怖", name: "Senza paura", desc: "Completa 5 horror", val: s => s.c.gDone.Horror || 0, goal: 5 },
+    { id: "sports", g: "球", name: "Spirito di squadra", desc: "Completa 5 titoli sportivi", val: s => s.c.gDone.Sports || 0, goal: 5 },
+    { id: "mecha", g: "機", name: "Pilota", desc: "Completa 3 mecha", val: s => s.c.gDone.Mecha || 0, goal: 3 },
+    { id: "sol", g: "日", name: "Vita quotidiana", desc: "Completa 5 slice of life", val: s => s.c.gDone["Slice of Life"] || 0, goal: 5 },
+    { id: "films", g: "映", name: "Serata cinema", desc: "Guarda 10 film", val: s => s.c.films, goal: 10 },
+    { id: "manhwa", g: "韓", name: "Webtoon addict", desc: "Inizia 5 manhwa", val: s => s.c.manhwa, goal: 5 },
+    { id: "critic", g: "評", name: "Critico", desc: "Dai un voto a 20 titoli", val: s => s.c.rated, goal: 20 },
+    { id: "explorer", g: "旅", name: "Esploratore", desc: "Prova titoli di 10 generi diversi", val: s => s.c.genres, goal: 10 },
+    { id: "collector", g: "蔵", name: "Collezionista", desc: "Metti 100 titoli in lista", val: s => s.c.titles, goal: 100 },
+  ];
+  const SKINS = [
+    { id: "sakura", name: "Sakura", sw: ["#BF2753", "#FF8FAB"] },
+    { id: "oceano", name: "Oceano", sw: ["#095A8A", "#7CC8F5"], req: { level: 3 } },
+    { id: "matcha", name: "Matcha", sw: ["#215F37", "#8FD6A0"], req: { level: 6 } },
+    { id: "tramonto", name: "Tramonto", sw: ["#943D06", "#FFAA70"], req: { badge: "done10" } },
+    { id: "neon", name: "Neon Tokyo", sw: ["#94179F", "#F08BFF"], req: { level: 10 } },
+    { id: "luna", name: "Luna", sw: ["#4450AC", "#B9C2FF"], req: { badge: "streak7" } },
+    { id: "lavanda", name: "Lavanda", sw: ["#6D28D9", "#B79CFF"], req: { level: 15 } },
+    { id: "oro", name: "Oro imperiale", sw: ["#704E00", "#F2C658"], req: { level: 20 } },
+  ];
+  const FRAMES = [
+    { id: "none", name: "Nessuna" },
+    { id: "petali", name: "Petali", req: { level: 4 } },
+    { id: "fiamma", name: "Fiamma", req: { badge: "streak3" } },
+    { id: "stelle", name: "Stelle", req: { badge: "ep100" } },
+    { id: "fulmine", name: "Fulmine", req: { level: 12 } },
+    { id: "arcobaleno", name: "Arcobaleno", req: { badge: "done50" } },
+  ];
+  const MASCOT = [
+    { level: 1, name: "Lanterna dormiente" },
+    { level: 5, name: "Lanterna accesa" },
+    { level: 10, name: "Lanterna danzante" },
+    { level: 20, name: "Lanterna dorata" },
+  ];
+
+  /* ================= util ================= */
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const nf = n => Number(n || 0).toLocaleString("it-IT");
+  const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
+  const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+  const titleOf = m => (m && m.title && (m.title.userPreferred || m.title.romaji || m.title.english)) || (m && m.titleText) || "Senza titolo";
+  const coverOf = m => (m.coverImage && (m.coverImage.extraLarge || m.coverImage.large)) || m.cover || "";
+  const shortTitle = e => e.titleText.length > 32 ? e.titleText.slice(0, 30).trim() + "…" : e.titleText;
+  const isManga = m => m.type === "MANGA" || m.type === "MANHWA";
+  // Per AniList è tutto MANGA: i titoli coreani e cinesi hanno una sezione propria
+  const SECTIONS = [["ANIME", "Anime"], ["MANGA", "Manga"], ["MANHWA", "Manhwa"]];
+  const secOf = m => m.type === "MANGA" && ["KR", "CN", "TW"].includes(m.countryOfOrigin) ? "MANHWA" : m.type;
+  const segHTML = (attr, now) => `<div><div class="seg" role="group" aria-label="Tipo">${SECTIONS.map(([id, n]) => `<button type="button" data-${attr}="${id}" aria-pressed="${now === id}">${n}</button>`).join("")}</div></div>`;
+  const unit = (m, n) => isManga(m) ? (n === 1 ? "capitolo" : "capitoli") : (n === 1 ? "episodio" : "episodi");
+  const unitShort = m => isManga(m) ? "cap." : "ep.";
+  const statusLabel = (st, m) => STATUS[st] ? (isManga(m) ? STATUS[st].m : STATUS[st].a) : "";
+  const formatLabel = m => {
+    if (m.type === "MANGA" && m.format === "MANGA") return m.countryOfOrigin === "KR" ? "Manhwa" : m.countryOfOrigin === "CN" ? "Manhua" : "Manga";
+    return FORMAT[m.format] || (m.type === "MANGA" ? "Manga" : "Anime");
+  };
+  const totalOf = m => isManga(m) ? (m.chapters || null) : (m.episodes || null);
+  const yearOf = m => m.seasonYear || (m.startDate && m.startDate.year) || "";
+  const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+
+  function countdown(sec) {
+    if (sec <= 0) return "uscito ora";
+    const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), mi = Math.floor(sec % 3600 / 60);
+    if (d >= 7) return `tra ${d} giorni`;
+    if (d > 0) return `tra ${d}g ${h}h`;
+    if (h > 0) return `tra ${h}h ${mi}m`;
+    return `tra ${Math.max(1, mi)}m`;
+  }
+  function airDate(ts) {
+    const d = new Date(ts * 1000);
+    return d.toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" }) + " alle " + d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+  }
+  function currentSeason(date = new Date()) {
+    const m = date.getMonth();
+    const season = m < 3 ? "WINTER" : m < 6 ? "SPRING" : m < 9 ? "SUMMER" : "FALL";
+    const it = { WINTER: "Inverno", SPRING: "Primavera", SUMMER: "Estate", FALL: "Autunno" }[season];
+    return { season, year: date.getFullYear(), label: `${it} ${date.getFullYear()}` };
+  }
+  function cleanDesc(html) {
+    if (!html) return "";
+    const withBreaks = String(html).replace(/<br\s*\/?>/gi, "\n");
+    const text = new DOMParser().parseFromString(withBreaks, "text/html").body.textContent || "";
+    return text.replace(/\n{3,}/g, "\n\n").trim();
+  }
+  let toastTimer;
+  function toast(msg, xp) {
+    if (!$("#celebrate").hidden) return; // il premio dice già tutto
+    const el = $("#toast");
+    el.innerHTML = esc(msg) + (xp ? ` <b class="xp-pill">+${xp} XP</b>` : "");
+    el.classList.add("show");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 2300);
+  }
+  const ICON = {
+    check: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+    back: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+    close: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    chev: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
+    plus: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    clock: '<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+    play: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>',
+    search: '<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
+    share: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 13v6h14v-6"/></svg>',
+    lock: '<svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>',
+    flame: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3c1 4 5 5.5 5 10a5 5 0 01-10 0c0-2 1-3.5 2-4.5.3 1.8 1.2 2.6 2 2.8C10.5 9 11 6 12 3z"/></svg>',
+    cloud: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 00.6-7.95A6 6 0 006.2 9.1 4.5 4.5 0 007 18z"/></svg>',
+    download: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14"/></svg>',
+  };
+
+  /* ================= stato ================= */
+  let auth = load(AUTH_KEY, null);
+  if (auth && auth.exp && Date.now() > auth.exp) auth = null;
+  const libKey = () => auth ? `kioku.lib.v2.${auth.user.id}` : null;
+  const daysKey = () => auth ? `kioku.days.v1.${auth.user.id}` : null;
+  const newKey = () => auth ? `kioku.new.v1.${auth.user.id}` : null; // premi sbloccati e non ancora guardati
+  const seenKey = () => auth ? `kioku.seen.v1.${auth.user.id}` : null;
+  let lib = auth ? load(libKey(), {}) : {};
+  // Modifiche non ancora inviate ad AniList: una coda per utente, così sopravvivono a un accesso scaduto.
+  const queueKey = () => auth ? `kioku.queue.v2.${auth.user.id}` : null;
+  let queue = auth ? load(queueKey(), {}) : {};
+  if (auth) {
+    const old = load(QUEUE_KEY, null); // coda della versione precedente
+    if (old) {
+      for (const [id, job] of Object.entries(old)) if (!queue[id]) queue[id] = { ...job, score: true, notes: true };
+      if (store(queueKey(), queue)) localStorage.removeItem(QUEUE_KEY);
+    }
+  }
+  const touched = new Map(); // id -> ultima modifica locale o invio, per scartare risposte del server già vecchie
+  let syncState = auth ? "idle" : "off"; // off | idle | syncing | ok | offline | err | auth
+  let legacyCount = 0;
+
+  const ui = { tab: "discover", searchType: "ANIME", listType: "ANIME", listStatus: "CURRENT", q: "", genre: "", installHidden: false, skin: "sakura", frame: "none", mode: "auto", shelf: "trending" };
+  Object.assign(ui, load(UI_KEY, {})); ui.q = ""; ui.genre = "";
+  if (!["discover", "search", "list", "profile"].includes(ui.tab)) ui.tab = "discover";
+  const saveUi = () => store(UI_KEY, { tab: ui.tab, searchType: ui.searchType, listType: ui.listType, listStatus: ui.listStatus, installHidden: ui.installHidden, skin: ui.skin, frame: ui.frame, mode: ui.mode, shelf: ui.shelf });
+  const scrollPos = {};
+  // Sezioni richiudibili: lo stato vive qui perché le viste vengono ricostruite spesso
+  const openFolds = new Set();
+  const foldHTML = (id, title, info, body) => `<details class="fold" data-fold="${id}" ${openFolds.has(id) ? "open" : ""}><summary><b>${title}</b><span>${info}</span>${ICON.chev}</summary><div class="in">${body}</div></details>`;
+  document.addEventListener("toggle", ev => {
+    const id = ev.target.dataset && ev.target.dataset.fold; if (!id || !ev.target.isConnected) return;
+    if (ev.target.open) openFolds.add(id); else openFolds.delete(id);
+  }, true);
+
+  function saveLib() { if (libKey() && !store(libKey(), lib)) toast("Memoria del telefono piena"); }
+  const saveQueue = () => { if (queueKey()) store(queueKey(), queue); };
+  const entries = () => Object.values(lib);
+
+  /* ================= API AniList ================= */
+  const memCache = new Map();
+  const mediaCache = new Map();
+  function remember(list) { (list || []).forEach(m => { if (m && m.id) mediaCache.set(m.id, { ...(mediaCache.get(m.id) || {}), ...m }); }); return list; }
+
+  async function gql(query, variables = {}, opt = {}) {
+    const ttl = opt.ttl ?? 10 * 60e3;
+    const useAuth = !!opt.auth;
+    const cacheable = !useAuth && !opt.mutation && ttl > 0;
+    const key = query + JSON.stringify(variables);
+    if (cacheable) {
+      const hit = memCache.get(key);
+      if (hit && Date.now() - hit.t < ttl) return hit.data;
+      try {
+        const s = JSON.parse(sessionStorage.getItem("q:" + key) || "null");
+        if (s && Date.now() - s.t < ttl) { memCache.set(key, s); return s.data; }
+      } catch {}
+    }
+    const token = opt.token || (auth && auth.token);
+    if (useAuth && !token) throw new Error("auth");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let res;
+      const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      if (useAuth) headers.Authorization = "Bearer " + token;
+      try {
+        res = await fetch(API, { method: "POST", headers, body: JSON.stringify({ query, variables }) });
+      } catch {
+        if (attempt === 2) throw new Error("offline");
+        await wait(800 * (attempt + 1));
+        continue;
+      }
+      if (res.status === 429) {
+        const w = (parseInt(res.headers.get("Retry-After") || "3", 10) || 3) * 1000;
+        await wait(Math.min(w, 10000));
+        continue;
+      }
+      const json = await res.json().catch(() => null);
+      const err = json && json.errors && json.errors[0];
+      if (useAuth && (res.status === 401 || (err && (err.status === 401 || /invalid token|unauthorized/i.test(err.message || ""))))) {
+        if (!opt.token) handleAuthExpired();
+        throw new Error("auth");
+      }
+      if (!res.ok || !json || (json.errors && !json.data)) {
+        const e = new Error((err && err.message) || "Errore " + res.status);
+        e.status = (err && err.status) || res.status;
+        throw e;
+      }
+      if (cacheable) {
+        const entry = { t: Date.now(), data: json.data };
+        memCache.set(key, entry);
+        try { sessionStorage.setItem("q:" + key, JSON.stringify(entry)); } catch {}
+      }
+      return json.data;
+    }
+    throw new Error("Troppe richieste, riprova tra poco");
+  }
+
+  const Q_DISCOVER = `query($season: MediaSeason, $year: Int) {
+    trending: Page(perPage: 20) { media(type: ANIME, sort: TRENDING_DESC, isAdult: false) { ${MEDIA} } }
+    season: Page(perPage: 20) { media(type: ANIME, season: $season, seasonYear: $year, sort: POPULARITY_DESC, isAdult: false) { ${MEDIA} } }
+    manga: Page(perPage: 20) { media(type: MANGA, sort: TRENDING_DESC, isAdult: false, countryOfOrigin: JP) { ${MEDIA} } }
+    manhwa: Page(perPage: 20) { media(type: MANGA, sort: TRENDING_DESC, isAdult: false, countryOfOrigin: KR) { ${MEDIA} } }
+    topAnime: Page(perPage: 20) { media(type: ANIME, sort: SCORE_DESC, isAdult: false, format_in: [TV, MOVIE, ONA]) { ${MEDIA} } }
+    topManga: Page(perPage: 20) { media(type: MANGA, sort: SCORE_DESC, isAdult: false) { ${MEDIA} } }
+    upcoming: Page(perPage: 20) { media(type: ANIME, status: NOT_YET_RELEASED, sort: POPULARITY_DESC, isAdult: false) { ${MEDIA} } }
+  }`;
+  const Q_SEARCH = `query($s: String, $type: MediaType, $genre: String, $sort: [MediaSort], $country: CountryCode) {
+    Page(perPage: 36) { media(search: $s, type: $type, genre: $genre, sort: $sort, countryOfOrigin: $country, isAdult: false) { ${MEDIA} } }
+  }`;
+  const Q_SEARCH_MANHWA = `query($s: String, $genre: String, $sort: [MediaSort]) {
+    ${["KR", "CN"].map(c => `${c}: Page(perPage: 30) { media(search: $s, type: MANGA, genre: $genre, sort: $sort, countryOfOrigin: ${c}, isAdult: false) { ${MEDIA} } }`).join(" ")}
+  }`;
+  async function searchMedia(sec, vars) {
+    if (sec !== "MANHWA") return (await gql(Q_SEARCH, { type: sec, ...(sec === "MANGA" ? { country: "JP" } : {}), ...vars })).Page.media || [];
+    const d = await gql(Q_SEARCH_MANHWA, vars), all = [...((d.KR && d.KR.media) || []), ...((d.CN && d.CN.media) || [])];
+    return vars.s ? all : all.sort((a, b) => (b.popularity || 0) - (a.popularity || 0)).slice(0, 36);
+  }
+  const Q_DETAIL = `query($id: Int) { Media(id: $id) { ${MEDIA}
+    description(asHtml: false) source season
+    studios(isMain: true) { nodes { name } }
+    trailer { id site }
+    siteUrl
+    externalLinks { site url type }
+    characters(perPage: 12, sort: [ROLE, RELEVANCE]) { nodes { name { full } image { medium } } }
+    relations { edges { relationType node { ${MEDIA} } } }
+    recommendations(perPage: 15, sort: RATING_DESC) { nodes { mediaRecommendation { ${MEDIA} } } }
+  } }`;
+  const Q_RECS = `query($ids: [Int]) { Page(perPage: 10) { media(id_in: $ids) { id recommendations(perPage: 10, sort: RATING_DESC) { nodes { rating mediaRecommendation { isAdult ${MEDIA} } } } } } }`;
+  const Q_REFRESH = `query($ids: [Int]) { Page(perPage: 50) { media(id_in: $ids) { id status episodes chapters nextAiringEpisode { episode airingAt } } } }`;
+  const Q_VIEWER = `query { Viewer { id name avatar { large medium } siteUrl } }`;
+  const Q_COLLECTION = `query($uid: Int, $type: MediaType) { MediaListCollection(userId: $uid, type: $type) { lists { entries {
+    id mediaId status progress score(format: POINT_10) notes updatedAt createdAt media { ${MEDIA} } } } } }`;
+  const Q_ENTRY_ID = `query($uid: Int, $mid: Int) { MediaList(userId: $uid, mediaId: $mid) { id } }`;
+  const Q_ACTIVITY = `query($uid: Int, $page: Int) { Page(page: $page, perPage: 50) { pageInfo { hasNextPage }
+    activities(userId: $uid, type: MEDIA_LIST, sort: ID_DESC) { ... on ListActivity { createdAt } } } }`;
+  const M_SAVE = `mutation($mediaId: Int, $status: MediaListStatus, $progress: Int, $scoreRaw: Int, $notes: String) {
+    SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, scoreRaw: $scoreRaw, notes: $notes) { id mediaId } }`;
+  const M_DELETE = `mutation($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }`;
+
+  /* ================= account AniList ================= */
+  function authorizeUrl() {
+    return CFG.anilistClientId ? `https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(CFG.anilistClientId)}&response_type=token` : "";
+  }
+  async function loginWithToken(raw) {
+    let token = String(raw || "").trim();
+    const m = token.match(/access_token=([^&\s]+)/); if (m) token = decodeURIComponent(m[1]);
+    token = token.replace(/^Bearer\s+/i, "").replace(/\s+/g, "");
+    if (token.length < 40) throw new Error("Il codice sembra incompleto: copialo tutto.");
+    try {
+      const d = await gql(Q_VIEWER, {}, { auth: true, token, ttl: 0 });
+      const v = d.Viewer;
+      auth = { token, exp: Date.now() + 360 * 864e5, user: { id: v.id, name: v.name, avatar: (v.avatar && (v.avatar.large || v.avatar.medium)) || "", url: v.siteUrl } };
+      store(AUTH_KEY, auth);
+    } catch (e) {
+      throw new Error(e.message === "auth" ? "Codice non valido o scaduto. Riprova da \"Apri AniList\"." : "Non riesco a contattare AniList. Controlla la connessione.");
+    }
+    lib = load(libKey(), {});
+    queue = load(queueKey(), {}); touched.clear();
+    syncState = "idle";
+    await pullLibrary();
+    checkLegacy();
+    fetchActivity(true);
+    initSeenSilently();
+  }
+  function logout() {
+    auth = null; lib = {}; queue = {};
+    try { localStorage.removeItem(AUTH_KEY); } catch {}
+    syncState = "off"; checkLegacy(); render();
+  }
+  function handleAuthExpired() {
+    if (!auth) return;
+    auth = null; lib = {}; queue = {}; syncState = "off"; // la coda resta salvata per il prossimo accesso
+    try { localStorage.removeItem(AUTH_KEY); } catch {}
+    toast("Accesso scaduto: accedi di nuovo con AniList");
+    setTimeout(render, 0);
+  }
+
+  function setSync(s) {
+    syncState = s;
+    document.querySelectorAll("[data-sync]").forEach(el => { el.dataset.sync = s; el.innerHTML = syncHTML(); });
+  }
+  function syncHTML() {
+    const t = { syncing: "Sincronizzo…", ok: "Sincronizzato", idle: "Sincronizzato", offline: "Offline", err: "Riprovo a breve", auth: "Accedi di nuovo", off: "" }[syncState] || "";
+    return `${ICON.cloud}<span>${esc(t)}</span>`;
+  }
+
+  const FRESH = 20e3; // per qualche istante AniList può rispondere con la lista di prima del salvataggio
+  async function pullLibrary() {
+    if (!auth) return;
+    setSync("syncing");
+    const uid = auth.user.id, startedAt = Date.now();
+    try {
+      const res = await Promise.all(["ANIME", "MANGA"].map(t => gql(Q_COLLECTION, { uid: auth.user.id, type: t }, { auth: true, ttl: 0 })));
+      if (!auth || auth.user.id !== uid) return;
+      const next = {};
+      for (const d of res) for (const l of (d.MediaListCollection && d.MediaListCollection.lists) || []) for (const en of l.entries || []) {
+        if (!en.media) continue;
+        remember([en.media]);
+        next[en.mediaId] = {
+          ...snapshotMedia(en.media), entryId: en.id, status: en.status, progress: en.progress || 0,
+          score: Math.round(en.score || 0), notes: en.notes || "", updatedAt: (en.updatedAt || 0) * 1000, addedAt: (en.createdAt || 0) * 1000,
+        };
+      }
+      for (const [id, job] of Object.entries(queue)) {
+        if (job.op === "save" && lib[id]) next[id] = { ...lib[id], entryId: (next[id] && next[id].entryId) || lib[id].entryId };
+        if (job.op === "delete") delete next[id];
+      }
+      for (const [id, t] of touched) {
+        if (t < startedAt - FRESH) continue;
+        if (lib[id]) next[id] = { ...lib[id], entryId: lib[id].entryId || (next[id] && next[id].entryId) };
+        else delete next[id];
+      }
+      // stesso caso dopo una ricarica: il titolo appena aggiunto non deve sparire
+      for (const [id, e] of Object.entries(lib)) if (!next[id] && e.updatedAt > startedAt - FRESH) next[id] = e;
+      lib = next; saveLib();
+      setSync(Object.keys(queue).length ? "syncing" : "ok");
+      if (Object.keys(queue).length) scheduleFlush(200);
+      checkRewards(false);
+    } catch (e) {
+      setSync(e.message === "offline" ? "offline" : e.message === "auth" ? "auth" : "err");
+    }
+    refreshAfterPull();
+  }
+  // Non ricostruisce un campo in cui l'utente sta scrivendo
+  function refreshAfterPull() {
+    if (!detailEl.hidden) {
+      const box = $("#d-track");
+      if (!(box && box.contains(document.activeElement) && document.activeElement.matches("input,textarea"))) rerenderTrack();
+    } else if (ui.tab === "search") { applySkin(); if (!ui.q && !ui.genre) renderSearchResults(); else updateBadges(); }
+    else render();
+  }
+
+  // Richieste che AniList rifiuterà sempre: riprovarle bloccherebbe tutta la coda
+  const isPermanent = e => [400, 404, 422].includes(e.status);
+  let rejected = new Set();
+  let flushTimer = null, flushing = false;
+  function scheduleFlush(d = 900) { clearTimeout(flushTimer); flushTimer = setTimeout(flush, d); }
+  async function flush() {
+    if (flushing || !auth) return;
+    if (!navigator.onLine) { setSync("offline"); return; }
+    const ids = Object.keys(queue); if (!ids.length) return;
+    flushing = true; setSync("syncing");
+    let failed = null;
+    for (const id of ids) {
+      const job = queue[id]; if (!job) continue;
+      try {
+        if (job.op === "save") {
+          const e = lib[id];
+          if (e) {
+            const vars = { mediaId: +id, status: e.status, progress: e.progress || 0 };
+            // Voto e note solo se cambiati qui: il voto locale è arrotondato e rovinerebbe un 85/100
+            if (job.score) vars.scoreRaw = Math.round((e.score || 0) * 10);
+            if (job.notes) vars.notes = e.notes || "";
+            const r = await gql(M_SAVE, vars, { auth: true, mutation: true });
+            if (r && r.SaveMediaListEntry && lib[id]) { lib[id].entryId = r.SaveMediaListEntry.id; saveLib(); }
+          }
+        } else if (job.op === "delete") {
+          let eid = job.entryId;
+          if (!eid) { const r = await gql(Q_ENTRY_ID, { uid: auth.user.id, mid: +id }, { auth: true, ttl: 0 }).catch(() => null); eid = r && r.MediaList && r.MediaList.id; }
+          if (eid) await gql(M_DELETE, { id: eid }, { auth: true, mutation: true });
+        }
+        touched.set(id, Date.now());
+        if (queue[id] === job) { delete queue[id]; saveQueue(); }
+      } catch (e) {
+        if (!isPermanent(e)) { failed = e; break; }
+        if (queue[id] === job) { delete queue[id]; saveQueue(); }
+        if (job.op === "save") { rejected.add(+id); toast(`AniList ha rifiutato la modifica a ${(lib[id] && lib[id].titleText) || "un titolo"}`); }
+      }
+    }
+    flushing = false;
+    if (failed) {
+      setSync(failed.message === "offline" ? "offline" : failed.message === "auth" ? "auth" : "err");
+      if (failed.message !== "auth") scheduleFlush(15000);
+    } else if (Object.keys(queue).length) scheduleFlush(300);
+    else setSync("ok");
+  }
+  function enqueue(id, op, extra = {}) {
+    const prev = queue[id], job = { op, t: Date.now(), ...extra };
+    if (op === "save" && prev) {
+      job.score = job.score || prev.op === "delete" || !!prev.score;
+      job.notes = job.notes || prev.op === "delete" || !!prev.notes;
+    }
+    queue[id] = job; touched.set(String(id), Date.now()); saveQueue(); scheduleFlush();
+  }
+
+  /* --- lista salvata sul telefono dalla versione precedente --- */
+  function legacyEntries() { const l = load(LEGACY_LIB_KEY, {}); return Object.values(l || {}).filter(e => e && e.id && STATUS[e.status]); }
+  function checkLegacy() {
+    const l = legacyEntries();
+    legacyCount = auth ? l.filter(e => !lib[e.id]).length : l.length;
+  }
+  let importing = false;
+  async function importLegacy() {
+    if (!auth || importing) return;
+    const todo = legacyEntries().filter(e => !lib[e.id]);
+    if (!todo.length) { try { localStorage.removeItem(LEGACY_LIB_KEY); } catch {} checkLegacy(); render(); return; }
+    importing = true; let n = 0, fails = 0; rejected = new Set();
+    for (const e of todo) {
+      lib[e.id] = { ...e, entryId: null, updatedAt: Date.now() };
+      queue[e.id] = { op: "save", t: Date.now(), score: e.score > 0, notes: !!e.notes };
+      n++;
+    }
+    saveLib(); saveQueue(); render();
+    toast(`Importo ${n} titoli su AniList…`);
+    await flush();
+    while (Object.keys(queue).length && auth && syncState !== "auth") { await wait(1500); await flush(); if (syncState === "offline" || (syncState === "err" && ++fails > 20)) break; }
+    importing = false;
+    if (auth && !Object.keys(queue).length) {
+      const left = todo.filter(e => rejected.has(+e.id)); // i titoli rifiutati restano sul telefono
+      if (left.length) { left.forEach(e => delete lib[e.id]); saveLib(); store(LEGACY_LIB_KEY, Object.fromEntries(left.map(e => [e.id, e]))); }
+      else try { localStorage.removeItem(LEGACY_LIB_KEY); } catch {}
+      toast(`${n - left.length} titoli importati su AniList`);
+    }
+    checkLegacy(); checkRewards(false); render();
+  }
+
+  /* ================= libreria ================= */
+  function snapshotMedia(m) {
+    return {
+      id: m.id, type: m.type, format: m.format, countryOfOrigin: m.countryOfOrigin, titleText: titleOf(m),
+      cover: coverOf(m), banner: m.bannerImage || "", genres: m.genres || [], total: totalOf(m),
+      duration: m.duration || null, mediaStatus: m.status, year: yearOf(m), averageScore: m.averageScore || null,
+      airing: m.nextAiringEpisode ? { episode: m.nextAiringEpisode.episode, airingAt: m.nextAiringEpisode.airingAt } : null,
+    };
+  }
+  function setEntry(m, patch, opts = {}) {
+    if (!auth) { openLoginSheet(); return null; }
+    const before = opts.silent ? null : computeStats();
+    const prev = lib[m.id];
+    const base = prev || { ...snapshotMedia(m), status: "PLANNING", progress: 0, score: 0, notes: "", addedAt: Date.now(), entryId: null };
+    const fresh = m.title ? snapshotMedia(m) : {};
+    const e = { ...base, ...fresh, ...patch, updatedAt: Date.now() };
+    if (e.total && e.progress > e.total) e.progress = e.total;
+    if (e.progress < 0) e.progress = 0;
+    lib[m.id] = e; saveLib();
+    if (!opts.noSync) enqueue(m.id, "save", { score: "score" in patch, notes: "notes" in patch });
+    markActiveToday();
+    if (before) {
+      const after = computeStats();
+      e._xp = after.xp - before.xp;
+      checkRewards(true, after);
+    }
+    return e;
+  }
+  function removeEntry(id) {
+    const e = lib[id]; if (!e) return;
+    delete lib[id]; saveLib();
+    enqueue(id, "delete", { entryId: e.entryId || null });
+    checkRewards(false);
+  }
+
+  function plusOne(id) {
+    const e = lib[id]; if (!e) return;
+    if (!canPlus(e)) {
+      const last = latestOf(e);
+      toast(e.total && e.progress >= e.total || e.status === "COMPLETED" ? "Lo hai già finito" : last ? `Sei in pari: è uscito fino ${isManga(e) ? "al" : "all'"}${isManga(e) ? " " : ""}${unitShort(e)} ${last}` : "Non è ancora uscito");
+      return;
+    }
+    const next = (e.progress || 0) + 1;
+    const patch = { progress: next };
+    if (e.status === "PLANNING" || e.status === "PAUSED" || e.status === "DROPPED") patch.status = "CURRENT";
+    if (e.total && next >= e.total) { patch.progress = e.total; patch.status = "COMPLETED"; }
+    const ne = setEntry(e, patch); if (!ne) return;
+    if (ne.status === "COMPLETED" && e.status !== "COMPLETED") toast(`${shortTitle(ne)} completato!`, ne._xp);
+    else toast(`${shortTitle(ne)}, ${unitShort(ne)} ${ne.progress}`, ne._xp);
+    refreshViews();
+  }
+
+  /* Ultimo episodio o capitolo uscito. Per i manga in corso AniList non lo dice:
+     si guarda dove sono arrivati i lettori che hanno aggiornato di recente. */
+  const LATEST_KEY = "kioku.latest.v1", LATEST_TTL = 3 * 3600e3;
+  const latest = load(LATEST_KEY, {}); // id: { n, t }, n null se i dati non bastano
+  function guessLatest(progress) {
+    const p = progress.filter(n => n > 0).sort((a, b) => b - a);
+    if (p.length < 8) return null;
+    const n = p[2]; // i primi due possono essere numeri scritti a caso
+    if (p.filter(x => Math.abs(x - n) <= 1).length < 4) return null;
+    return p.includes(n + 1) ? n + 1 : n;
+  }
+  // null = non si sa
+  function latestOf(e) {
+    if (e.mediaStatus === "NOT_YET_RELEASED") return 0;
+    if (e.type === "ANIME" && e.airing) return e.airing.airingAt * 1000 <= Date.now() ? e.airing.episode : e.airing.episode - 1;
+    if (e.mediaStatus === "FINISHED" && e.total) return e.total;
+    const g = latest[e.id]; return g && g.n ? (e.total ? Math.min(g.n, e.total) : g.n) : null;
+  }
+  const needsLatest = e => e.mediaStatus !== "NOT_YET_RELEASED" && !(e.type === "ANIME" && e.airing) && !(e.mediaStatus === "FINISHED" && e.total);
+  async function fetchLatest(list, force) {
+    const ids = list.filter(e => needsLatest(e) && (force || !latest[e.id] || Date.now() - latest[e.id].t > LATEST_TTL)).map(e => e.id).slice(0, 15);
+    if (!ids.length) return false;
+    const d = await gql(`query { ${ids.map(id => `m${id}: Page(perPage: 50) { mediaList(mediaId: ${id}, status: CURRENT, sort: UPDATED_TIME_DESC) { progress } }`).join(" ")} }`, {}, { ttl: 0 });
+    for (const id of ids) if (d["m" + id]) latest[id] = { n: guessLatest((d["m" + id].mediaList || []).map(x => x.progress)), t: Date.now() };
+    store(LATEST_KEY, latest);
+    return true;
+  }
+  const airingRank = e => (e.status === "CURRENT" ? 0 : 2) + (e.mediaStatus === "RELEASING" ? 0 : 1);
+  let latestBusy = false;
+  async function refreshLatest(force) {
+    if (latestBusy) return;
+    latestBusy = true;
+    try {
+      const mine = entries().filter(e => e.status === "CURRENT" || e.status === "REPEATING").sort((a, b) => b.updatedAt - a.updatedAt);
+      if (await fetchLatest(mine, force) && (ui.tab === "list" || ui.tab === "discover") && detailEl.hidden) refreshViews();
+    } catch {}
+    latestBusy = false;
+  }
+  async function refreshAiring(force) {
+    refreshLatest(force);
+    const ids = entries().filter(e => e.status === "CURRENT" || e.status === "PLANNING" || e.mediaStatus === "RELEASING" || e.mediaStatus === "NOT_YET_RELEASED")
+      .sort((a, b) => airingRank(a) - airingRank(b) || b.updatedAt - a.updatedAt).map(e => e.id).slice(0, 50);
+    if (!ids.length) return;
+    const last = load("kioku.refresh", 0);
+    if (!force && Date.now() - last < 30 * 60e3) return;
+    try {
+      const d = await gql(Q_REFRESH, { ids }, { ttl: 0 });
+      (d.Page.media || []).forEach(m => {
+        const e = lib[m.id]; if (!e) return;
+        e.mediaStatus = m.status;
+        e.total = (e.type === "MANGA" ? m.chapters : m.episodes) || e.total || null;
+        e.airing = m.nextAiringEpisode ? { episode: m.nextAiringEpisode.episode, airingAt: m.nextAiringEpisode.airingAt } : null;
+      });
+      saveLib(); store("kioku.refresh", Date.now());
+      if ((ui.tab === "list" || ui.tab === "discover") && detailEl.hidden) render();
+    } catch {}
+  }
+
+  /* ================= ricompense: calcolo ================= */
+  function activeDays() { return new Set(daysKey() ? load(daysKey(), []) : []); }
+  function markActiveToday() {
+    if (!daysKey()) return;
+    const s = activeDays(); const k = dayKey();
+    if (!s.has(k)) { s.add(k); store(daysKey(), [...s].sort().slice(-800)); }
+  }
+  async function fetchActivity(force) {
+    if (!auth) return;
+    const last = load("kioku.act." + auth.user.id, 0);
+    if (!force && Date.now() - last < 60 * 60e3) return;
+    try {
+      const s = activeDays();
+      for (let page = 1; page <= 4; page++) {
+        const d = await gql(Q_ACTIVITY, { uid: auth.user.id, page }, { auth: true, ttl: 0 });
+        (d.Page.activities || []).forEach(a => { if (a && a.createdAt) s.add(dayKey(new Date(a.createdAt * 1000))); });
+        if (!d.Page.pageInfo.hasNextPage) break;
+        await wait(400);
+      }
+      store(daysKey(), [...s].sort().slice(-800));
+      store("kioku.act." + auth.user.id, Date.now());
+      checkRewards(false);
+      if (ui.tab === "profile" && detailEl.hidden) render();
+    } catch {}
+  }
+  function streaks(days) {
+    const has = d => days.has(dayKey(d));
+    const d = new Date(); let cur = 0;
+    if (!has(d)) d.setDate(d.getDate() - 1);
+    while (has(d)) { cur++; d.setDate(d.getDate() - 1); }
+    const sorted = [...days].sort(); let best = 0, run = 0, prev = null;
+    for (const k of sorted) {
+      const t = new Date(k + "T12:00:00");
+      run = prev && Math.round((t - prev) / 864e5) === 1 ? run + 1 : 1;
+      best = Math.max(best, run); prev = t;
+    }
+    return { cur, best: Math.max(best, cur) };
+  }
+  const xpForLevel = L => 50 * L * (L - 1);
+  const levelFor = xp => Math.max(1, Math.floor((1 + Math.sqrt(1 + 4 * xp / 50)) / 2));
+  function computeStats() {
+    const c = { eps: 0, chaps: 0, titles: 0, completed: 0, films: 0, rated: 0, manhwa: 0, minutes: 0, gDone: {}, gAll: {}, genres: 0 };
+    let xp = 0;
+    const gset = new Set();
+    for (const e of entries()) {
+      c.titles++; xp += XP.inList;
+      const p = e.progress || 0;
+      if (e.type === "ANIME") { c.eps += p; xp += p * XP.episode; c.minutes += p * (e.duration || 24); }
+      else { c.chaps += p; xp += p * XP.chapter; }
+      if (e.score > 0) { c.rated++; xp += XP.rated; }
+      if (e.type === "MANGA" && e.countryOfOrigin === "KR" && (p > 0 || e.status === "COMPLETED")) c.manhwa++;
+      if (p > 0 || e.status === "COMPLETED") (e.genres || []).forEach(g => gset.add(g));
+      (e.genres || []).forEach(g => { c.gAll[g] = (c.gAll[g] || 0) + 1; });
+      if (e.status === "COMPLETED") {
+        c.completed++; xp += XP.completed;
+        if (e.format === "MOVIE") c.films++;
+        (e.genres || []).forEach(g => { c.gDone[g] = (c.gDone[g] || 0) + 1; });
+      }
+    }
+    c.genres = gset.size;
+    const days = activeDays();
+    xp += days.size * XP.activeDay;
+    const st = streaks(days);
+    const level = levelFor(xp);
+    const s = { xp, level, c, streak: st.cur, best: st.best, activeDays: days.size };
+    s.into = xp - xpForLevel(level);
+    s.need = xpForLevel(level + 1) - xpForLevel(level);
+    s.rank = RANKS.filter(r => level >= r[0]).pop()[1];
+    s.kept = new Set((seenKey() && (load(seenKey(), null) || {}).unlocks) || []); // un premio guadagnato resta tuo
+    s.badges = new Set(BADGES.filter(b => b.val(s) >= b.goal).map(b => b.id));
+    s.unlocks = new Set([...SKINS, ...FRAMES].filter(u => isUnlocked(u, s)).map(u => u.id));
+    s.mascot = MASCOT.filter(m => level >= m.level).length - 1;
+    return s;
+  }
+  function isUnlocked(u, s) {
+    if (!u.req || s.kept.has(u.id)) return true;
+    if (u.req.level) return s.level >= u.req.level;
+    if (u.req.badge) return s.badges.has(u.req.badge);
+    return false;
+  }
+  function reqText(u) {
+    if (!u.req) return "";
+    if (u.req.level) return `Livello ${u.req.level}`;
+    const b = BADGES.find(x => x.id === u.req.badge);
+    return b ? `Medaglia "${b.name}"` : "";
+  }
+
+  // Cosa manca a un premio, in parole
+  function missingText(u, s) {
+    if (u.req.level) return `Si sblocca al livello ${u.req.level}: mancano ${nf(xpForLevel(u.req.level) - s.xp)} XP`;
+    const b = BADGES.find(x => x.id === u.req.badge);
+    return `${b.desc}: sei a ${nf(Math.min(b.val(s), b.goal))} su ${nf(b.goal)}`;
+  }
+  function nextRewardText(s) {
+    const next = [...SKINS.map(u => [u, "tema"]), ...FRAMES.map(u => [u, "cornice"])].filter(([u]) => u.req && u.req.level && !isUnlocked(u, s)).sort((a, b) => a[0].req.level - b[0].req.level)[0];
+    if (next) return `Al livello ${next[0].req.level} ricevi: ${next[1]} ${next[0].name}`;
+    return s.unlocks.size < SKINS.length + FRAMES.length ? "I prossimi premi arrivano con le medaglie" : "Hai sbloccato tutti i temi e le cornici";
+  }
+  const newRewards = () => newKey() ? load(newKey(), []) : [];
+  function setNewRewards(ids) { if (newKey()) store(newKey(), ids); markNew(); }
+  function markNew() {
+    const b = document.querySelector('.tabbar [data-tab="profile"]'), has = newRewards().length > 0;
+    b.classList.toggle("has-new", has);
+    if (has) b.setAttribute("aria-label", "Profilo, nuovi premi"); else b.removeAttribute("aria-label");
+  }
+
+  function initSeenSilently() {
+    if (!seenKey()) return;
+    if (!load(seenKey(), null)) checkRewards(false);
+  }
+  function checkRewards(celebrate, s = computeStats()) {
+    if (!seenKey()) return;
+    const seen = load(seenKey(), null);
+    const now = { level: s.level, badges: [...s.badges], unlocks: [...s.unlocks], mascot: s.mascot };
+    if (!seen) { store(seenKey(), now); setNewRewards([...SKINS, ...FRAMES].filter(u => u.req && s.unlocks.has(u.id)).map(u => u.id)); return; }
+    const newBadges = BADGES.filter(b => s.badges.has(b.id) && !seen.badges.includes(b.id));
+    const newUnlocks = [...SKINS, ...FRAMES].filter(u => s.unlocks.has(u.id) && !seen.unlocks.includes(u.id));
+    const levelUp = s.level > seen.level;
+    const evolved = s.mascot > (seen.mascot || 0);
+    store(seenKey(), { level: Math.max(s.level, seen.level), badges: [...new Set([...seen.badges, ...now.badges])], unlocks: [...new Set([...seen.unlocks, ...now.unlocks])], mascot: Math.max(s.mascot, seen.mascot || 0) });
+    if (newUnlocks.length) setNewRewards([...new Set([...newRewards(), ...newUnlocks.map(u => u.id)])]);
+    if (celebrate && (levelUp || newBadges.length || newUnlocks.length)) celebrateRewards({ s, levelUp, newBadges, newUnlocks, evolved });
+  }
+
+  /* --- grafica: mascotte, avatar, medaglie --- */
+  const skinVars = k => `--a:${k.sw[0]};--b:${k.sw[1]}`;
+  // Miniatura dell'app con i colori veri del tema
+  const previewHTML = k => `<span class="pv${k.id === "sakura" ? "" : k.id === "lavanda" ? " lavanda" : " tinted"}" style="${skinVars(k)}" aria-hidden="true"><i class="pv-t"></i><i class="pv-c"></i><i class="pv-l"></i><i class="pv-l"></i><i class="pv-b"></i></span>`;
+  const frameNow = () => { const f = FRAMES.find(x => x.id === ui.frame); return f && auth && isUnlocked(f, computeStats()) ? f.id : "none"; };
+  function mascotSVG(stage, size = 120) {
+    const gold = stage >= 3;
+    const body = stage === 0 ? "var(--card-2)" : gold ? "#FFC94A" : "var(--accent)";
+    const rib = stage === 0 ? "var(--line)" : "rgba(0,0,0,.18)";
+    const cap = "var(--cap)";
+    const eyes = stage === 0
+      ? '<path d="M44 74q6 5 12 0M64 74q6 5 12 0" stroke="#2A2235" stroke-width="3.2" fill="none" stroke-linecap="round"/>'
+      : '<circle cx="50" cy="72" r="5.2" fill="#2A2235"/><circle cx="70" cy="72" r="5.2" fill="#2A2235"/><circle cx="51.8" cy="70.2" r="1.8" fill="#fff"/><circle cx="71.8" cy="70.2" r="1.8" fill="#fff"/>';
+    const mouth = stage === 0 ? "" : '<path d="M55 83q5 5 10 0" stroke="#2A2235" stroke-width="2.6" fill="none" stroke-linecap="round"/>';
+    const cheeks = stage >= 2 ? '<ellipse cx="42" cy="82" rx="5" ry="3" fill="#FF8FB1" opacity=".75"/><ellipse cx="78" cy="82" rx="5" ry="3" fill="#FF8FB1" opacity=".75"/>' : "";
+    const tassel = stage >= 2 ? `<path d="M60 124v10" stroke="${gold ? "#E0592B" : "var(--violet)"}" stroke-width="3" stroke-linecap="round"/><path d="M55 134h10l-2 8h-6z" fill="${gold ? "#E0592B" : "var(--violet)"}"/>` : '<path d="M60 124v6" stroke="#2A2235" stroke-width="3" stroke-linecap="round"/>';
+    const glow = stage >= 1 ? `<circle cx="60" cy="74" r="56" fill="${gold ? "#FFC94A" : "var(--accent)"}" opacity=".16"/><circle cx="60" cy="74" r="44" fill="${gold ? "#FFC94A" : "var(--accent)"}" opacity=".14"/>` : "";
+    const crown = gold ? '<path d="M44 20l5-11 6 8 5-11 5 11 6-8 5 11z" fill="#FFC94A" stroke="#B7791F" stroke-width="1.5" stroke-linejoin="round"/>' : "";
+    const sparks = stage >= 2 ? `<g fill="${gold ? "#FFE08A" : "var(--accent)"}"><path d="M16 40l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/><path d="M102 30l1.5 4 4 1.5-4 1.5-1.5 4-1.5-4-4-1.5 4-1.5z"/><path d="M104 98l1.5 4 4 1.5-4 1.5-1.5 4-1.5-4-4-1.5 4-1.5z"/></g>` : "";
+    return `<svg class="mascot" viewBox="0 0 120 146" width="${size}" height="${size * 146 / 120}" aria-hidden="true">
+      ${glow}${sparks}
+      <path d="M60 0v20" stroke="var(--muted)" stroke-width="2"/>
+      ${crown}
+      <rect x="40" y="20" width="40" height="10" rx="3" fill="${cap}"/>
+      <ellipse cx="60" cy="76" rx="40" ry="46" fill="${body}"/>
+      <g stroke="${rib}" stroke-width="2" fill="none"><path d="M24 52q36 8 72 0"/><path d="M21 76q39 8 78 0"/><path d="M24 100q36 8 72 0"/></g>
+      <ellipse cx="46" cy="56" rx="8" ry="14" fill="#fff" opacity="${stage === 0 ? 0.05 : 0.18}"/>
+      ${eyes}${mouth}${cheeks}
+      <rect x="42" y="117" width="36" height="9" rx="3" fill="${cap}"/>
+      ${tassel}
+    </svg>`;
+  }
+  function avatarHTML(size = 76) {
+    const img = auth && auth.user && auth.user.avatar ? `<img src="${esc(auth.user.avatar)}" alt="">` : `<span class="ava-ph">${esc((auth && auth.user && auth.user.name || "?").slice(0, 1).toUpperCase())}</span>`;
+    return `<span class="ava" data-frame="${frameNow()}" style="--s:${size}px">${img}</span>`;
+  }
+  function badgeHTML(b, s) {
+    const got = s.badges.has(b.id);
+    const v = Math.min(b.val(s), b.goal);
+    return `<div class="badge ${got ? "got" : ""}" title="${esc(b.desc)}">
+      <span class="medal"><span>${b.g}</span></span>
+      <b>${esc(b.name)}</b>
+      <small>${got ? esc(b.desc) : `${nf(v)} / ${nf(b.goal)}`}</small>
+    </div>`;
+  }
+
+  /* --- festeggiamenti --- */
+  const celebEl = $("#celebrate");
+  function celebrateRewards({ s, levelUp, newBadges, newUnlocks, evolved }) {
+    const items = [];
+    newBadges.forEach(b => items.push(`<div class="cel-item"><span class="medal got"><span>${b.g}</span></span><div><b>Medaglia: ${esc(b.name)}</b><small>${esc(b.desc)}</small></div></div>`));
+    newUnlocks.forEach(u => {
+      const isSkin = SKINS.includes(u);
+      items.push(`<div class="cel-item">${isSkin ? `${previewHTML(u)}` : `<span class="ava mini" data-frame="${u.id}" style="--s:44px"><span class="ava-ph"></span></span>`}
+        <div><b>${isSkin ? "Nuovo tema" : "Nuova cornice"}: ${esc(u.name)}</b><small>${isSkin ? "Colora tutta l'app" : "Per il tuo avatar"}</small></div>
+        <button type="button" class="btn mini-btn" data-${isSkin ? "skin" : "frame"}="${u.id}" data-close-cel>Usa</button></div>`);
+    });
+    celebEl.innerHTML = `<div class="cel-card" role="dialog" aria-modal="true" aria-label="Ricompense">
+      <canvas id="confetti" aria-hidden="true"></canvas>
+      ${levelUp ? `<div class="cel-level"><span>Livello</span><b>${s.level}</b></div><h2>${esc(s.rank)}</h2><p>${evolved ? `La tua lanterna si è evoluta: <b>${esc(MASCOT[s.mascot].name)}</b>!` : `Hai raggiunto il livello ${s.level}. Continua così!`}</p>${evolved ? `<div class="cel-mascot">${mascotSVG(s.mascot, 96)}</div>` : ""}`
+        : `<h2>${newBadges.length ? "Nuova medaglia!" : "Nuova ricompensa!"}</h2>`}
+      ${items.length ? `<div class="cel-list">${items.join("")}</div>` : ""}
+      <button type="button" class="btn primary" data-close-cel style="width:100%">Fantastico</button>
+    </div>`;
+    celebEl.hidden = false;
+    if ("vibrate" in navigator) try { navigator.vibrate(30); } catch {}
+    confetti($("#confetti"));
+  }
+  function confetti(canvas) {
+    if (!canvas || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width = canvas.offsetWidth * 2, H = canvas.height = canvas.offsetHeight * 2;
+    const cs = getComputedStyle(document.documentElement);
+    const cols = [cs.getPropertyValue("--accent"), cs.getPropertyValue("--violet"), "#FFC94A", "#3FD69B", "#fff"].map(x => x.trim());
+    const ps = Array.from({ length: 90 }, () => ({ x: W / 2, y: H * 0.32, vx: (Math.random() - .5) * 22, vy: -Math.random() * 20 - 6, r: Math.random() * 6 + 4, c: cols[Math.floor(Math.random() * cols.length)], a: Math.random() * 6, va: (Math.random() - .5) * .4 }));
+    let f = 0;
+    (function tick() {
+      ctx.clearRect(0, 0, W, H);
+      ps.forEach(p => { p.vy += .7; p.vx *= .985; p.x += p.vx; p.y += p.vy; p.a += p.va; ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.a); ctx.fillStyle = p.c; ctx.fillRect(-p.r, -p.r / 2, p.r * 2, p.r); ctx.restore(); });
+      if (++f < 110 && !celebEl.hidden) requestAnimationFrame(tick); else ctx.clearRect(0, 0, W, H);
+    })();
+  }
+  celebEl.addEventListener("click", ev => {
+    if (ev.target === celebEl || ev.target.closest("[data-close-cel]")) { celebEl.hidden = true; celebEl.innerHTML = ""; }
+  });
+
+  /* --- temi --- */
+  const darkMq = window.matchMedia("(prefers-color-scheme: dark)");
+  darkMq.addEventListener("change", () => applySkin());
+  function applySkin() {
+    document.documentElement.dataset.mode = ui.mode === "auto" ? (darkMq.matches ? "dark" : "light") : ui.mode;
+    const s = auth ? computeStats() : null;
+    const skin = SKINS.find(x => x.id === ui.skin);
+    const ok = skin && (!skin.req || (s && isUnlocked(skin, s)));
+    document.documentElement.dataset.skin = ok ? skin.id : "sakura";
+    markNew();
+    const c = (getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
+    const rgb = getComputedStyle(document.body).backgroundColor.startsWith("color(") ? c.map(x => Math.round(x * 255)) : c;
+    const meta = document.querySelector('meta[name="theme-color"]'); if (meta && rgb.length === 3) meta.setAttribute("content", `rgb(${rgb.join(",")})`);
+  }
+
+  /* ================= installazione (Android / iPhone) ================= */
+  let deferredInstall = null;
+  window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); deferredInstall = e; if (detailEl.hidden && (ui.tab === "discover" || ui.tab === "profile")) render(); });
+  window.addEventListener("appinstalled", () => { deferredInstall = null; toast("Kioku installata!"); render(); });
+  const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const isAndroid = () => /android/i.test(navigator.userAgent);
+  function installBanner(force) {
+    if (isStandalone() || (!force && ui.installHidden)) return "";
+    let body = "";
+    if (deferredInstall) body = `<p>Kioku può stare nella schermata Home, come un'app.</p><button class="btn mini-btn" type="button" data-action="install">${ICON.download}Installa</button>`;
+    else if (isIOS()) body = `<p>Per installarla tocca ${ICON.share.replace("<svg", '<svg class="inl"')} <b>Condividi</b>, poi <b>Aggiungi alla schermata Home</b>.</p>`;
+    else if (isAndroid()) body = `<p>Per installarla apri il menu <b>⋮</b> di Chrome e scegli <b>Installa app</b>.</p>`;
+    else return force ? `<div class="install"><p>Su iPhone apri Kioku in Safari, tocca Condividi e poi Aggiungi alla schermata Home. Su Android aprila in Chrome, apri il menu ⋮ e scegli Installa app.</p></div>` : "";
+    return `<div class="install"><div>${body}</div>${force ? "" : `<button class="x" type="button" data-action="hide-install" aria-label="Chiudi">×</button>`}</div>`;
+  }
+
+  /* ================= componenti ================= */
+  function posterHTML(m, opts = {}) {
+    const e = lib[m.id];
+    const cov = coverOf(m) || (e && e.cover) || "";
+    const t = titleOf(m);
+    const score = m.averageScore || (e && e.averageScore);
+    const onlyProgress = opts.progress && e;
+    const bar = onlyProgress && e.total ? `<span class="mini-bar"><span style="width:${Math.min(100, Math.round(e.progress / e.total * 100))}%"></span></span>` : "";
+    const sub = onlyProgress ? `${unitShort(e)} ${e.progress}${e.total ? " di " + e.total : ""}`
+      : "";
+    const meta = onlyProgress ? "" : [score ? "★\u00a0" + (score / 10).toFixed(1).replace(".", ",") : "", yearOf(m) || (e && e.year)].filter(Boolean).map(x => `<span>${x}</span>`).join("");
+    return `<button type="button" class="poster" data-open="${m.id}">
+      <span class="art">
+        ${cov ? `<img src="${esc(cov)}" alt="" loading="lazy" decoding="async" style="background:${esc((m.coverImage && m.coverImage.color) || "var(--card)")}">` : ""}
+        ${e && !onlyProgress && !opts.plain ? `<span class="badge-lib s-${e.status}" title="${esc(statusLabel(e.status, e))}">${ICON.check}</span>` : ""}
+        ${bar}
+      </span>
+      <span class="t">${esc(t)}</span>
+      ${sub || meta ? `<span class="s">${sub ? esc(sub) : meta}</span>` : ""}
+    </button>`;
+  }
+  function railHTML(title, items, opts = {}) {
+    if (!items || !items.length) return "";
+    return `<section class="rail"><div class="rail-h"><h3>${esc(title)}</h3></div>
+      <div class="scroller">${items.map(m => posterHTML(m, opts)).join("")}</div></section>`;
+  }
+  const skeletonGrid = n => `<div class="grid">${'<div class="sk" style="aspect-ratio:2/3"></div>'.repeat(n)}</div>`;
+  function errorHTML(err, retry) {
+    const offline = err && err.message === "offline";
+    return `<div class="msg"><h3>${offline ? "Sei offline" : "Non riesco a caricare i dati"}</h3>
+      <p>${offline ? "Controlla la connessione e riprova." : esc(err && err.message || "Errore sconosciuto")}</p>
+      <button class="btn primary" type="button" data-action="${retry}">Riprova</button></div>`;
+  }
+  function loginCardHTML() {
+    return `<div class="login-card">
+      ${mascotSVG(1, 104)}
+      <h3>Accedi con AniList</h3>
+      <p>La tua lista viene salvata sul tuo account AniList, gratis. Così la ritrovi su ogni dispositivo.</p>
+      ${legacyCount ? `<p class="hl">Hai ${legacyCount} titoli salvati su questo telefono: dopo l'accesso potrai importarli.</p>` : ""}
+      <button class="btn primary" type="button" data-action="login">Accedi con AniList</button>
+    </div>`;
+  }
+
+  /* ================= viste ================= */
+  const view = $("#view");
+  let discoverData = null, discoverErr = null, discoverLoading = false;
+
+  async function loadDiscover() {
+    if (discoverLoading) return;
+    discoverLoading = true; discoverErr = null;
+    try {
+      const s = currentSeason();
+      discoverData = await gql(Q_DISCOVER, { season: s.season, year: s.year });
+      Object.values(discoverData).forEach(p => remember(p && p.media));
+    } catch (e) { discoverErr = e; }
+    discoverLoading = false;
+    if (ui.tab === "discover") render();
+  }
+
+  function levelChip() {
+    const s = auth ? computeStats() : null;
+    const lantern = `<span class="hang">${mascotSVG(s ? s.mascot : 1, 54)}</span>`;
+    if (!s) return `<button type="button" class="lvl-chip" data-action="login"><b class="link">Accedi</b>${lantern}</button>`;
+    return `<button type="button" class="lvl-chip" data-tab-go="profile" aria-label="Livello ${s.level}, ${s.streak} giorni di fila, vai al profilo">
+      ${s.streak ? `<span class="fl">${ICON.flame}${s.streak}</span>` : ""}<span>Livello ${s.level}</span>${lantern}</button>`;
+  }
+  // C'è un prossimo episodio già uscito (o un prossimo capitolo) da segnare?
+  const canPlus = e => { const last = latestOf(e); return e.status !== "COMPLETED" && !(e.total && e.progress >= e.total) && !(last !== null && e.progress >= last); };
+  const SHELVES = [["trending", "Di tendenza"], ["season", "Questa stagione"], ["upcoming", "In arrivo"], ["manga", "Manga"], ["manhwa", "Manhwa"], ["topAnime", "Anime più amati"], ["topManga", "Manga più amati"]];
+
+  // In alto una cosa sola: il prossimo episodio da vedere, o un titolo da scoprire
+  function homeTopHTML() {
+    const current = entries().filter(e => e.status === "CURRENT" || e.status === "REPEATING").sort((a, b) => b.updatedAt - a.updatedAt);
+    const next = current.find(canPlus);
+    const others = current.filter(e => e !== next).slice(0, 15);
+    let focus = "";
+    if (next) {
+      focus = `<section class="focus pad">
+        <button type="button" class="cov" data-open="${next.id}" aria-label="Apri ${esc(next.titleText)}">${next.cover ? `<img src="${esc(next.cover)}" alt="">` : ""}</button>
+        <div class="tx"><p class="why">Riprendi da qui</p><h2>${esc(next.titleText)}</h2>
+          <p>${isManga(next) ? "Capitolo" : "Episodio"} ${next.progress + 1}${next.total ? " di " + next.total : ""}</p>
+          <button type="button" class="btn primary" data-plus="${next.id}">${ICON.check}Segna ${isManga(next) ? "letto" : "visto"}</button></div>
+      </section>`;
+    } else {
+      const m = ((discoverData && discoverData.trending && discoverData.trending.media) || []).find(x => !lib[x.id]);
+      if (m) focus = `<section class="focus pad">
+        <button type="button" class="cov" data-open="${m.id}" aria-label="Apri ${esc(titleOf(m))}"><img src="${esc(coverOf(m))}" alt=""></button>
+        <div class="tx"><p class="why">Il più seguito ora</p><h2>${esc(titleOf(m))}</h2>
+          <p>${(m.genres || []).slice(0, 3).map(g => esc(GENRE_IT[g] || g)).join(", ")}</p>
+          <button type="button" class="btn primary" data-open="${m.id}">Scopri di più</button></div>
+      </section>`;
+    }
+    const planned = entries().filter(e => e.status === "PLANNING").sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 15);
+    return focus + railHTML("Continua anche", others.map(e => mediaCache.get(e.id) || e), { progress: true }) + railHTML("Da iniziare", planned.map(e => mediaCache.get(e.id) || e), { plain: true });
+  }
+  function shelfHTML() {
+    if (!SHELVES.some(s => s[0] === ui.shelf)) ui.shelf = "trending";
+    const items = (discoverData[ui.shelf] && discoverData[ui.shelf].media) || [];
+    return `<div class="tabs" role="group" aria-label="Categoria">${SHELVES.map(([id, name]) => `<button type="button" data-shelf="${id}" aria-pressed="${ui.shelf === id}">${name}</button>`).join("")}</div>
+      <div class="grid pad" style="margin-top:20px">${items.map(m => posterHTML(m)).join("")}</div>`;
+  }
+  function renderDiscover() {
+    const top = `<header class="topbar home"><h1 class="logo">Kioku</h1>${levelChip()}</header>`;
+    if (!discoverData && !discoverLoading && !discoverErr) loadDiscover();
+    view.innerHTML = `${top}<div id="home-top">${homeTopHTML()}</div>
+      <section id="shelf" class="rail">${discoverData ? shelfHTML() : discoverErr ? errorHTML(discoverErr, "retry-discover") : `<div class="pad">${skeletonGrid(9)}</div>`}</section>
+      ${discoverData ? installBanner() : ""}`;
+  }
+
+  /* --- cerca --- */
+  let searchResults = null, searchErr = null, searchSeq = 0, searchTimer = null;
+  /* Consigliati: si parte dai titoli preferiti della lista e si sommano i suggerimenti di AniList */
+  const recs = {}; // per tipo: { key, items, personal, err, loading }
+  function recSeeds(type) {
+    return entries().filter(e => secOf(e) === type && (e.status === "CURRENT" || e.status === "COMPLETED" || e.status === "REPEATING"))
+      .sort((a, b) => (b.score || 0) - (a.score || 0) || b.updatedAt - a.updatedAt).slice(0, 10).map(e => e.id);
+  }
+  async function loadRecs(type) {
+    const ids = recSeeds(type), key = (auth ? auth.user.id : "-") + ":" + [...ids].sort().join();
+    const old = recs[type];
+    if (old && old.key === key && (old.items || old.loading)) return;
+    const rec = recs[type] = { key, loading: true };
+    try {
+      const points = new Map(), found = new Map();
+      if (ids.length) {
+        const d = await gql(Q_RECS, { ids }, { ttl: 60 * 60e3 }).catch(e => { if (e.message === "offline") throw e; return null; });
+        for (const m of (d && d.Page.media) || []) for (const n of (m.recommendations && m.recommendations.nodes) || []) {
+          const x = n.mediaRecommendation;
+          if (!x || x.isAdult || secOf(x) !== type || lib[x.id]) continue;
+          found.set(x.id, x); points.set(x.id, (points.get(x.id) || 0) + Math.log2(2 + Math.max(0, n.rating || 0)));
+        }
+      }
+      const items = [...found.values()].sort((a, b) => points.get(b.id) - points.get(a.id)).slice(0, 30);
+      rec.personal = items.length >= 6;
+      if (items.length < 12) { // lista vuota o ancora corta: completa con i titoli del momento
+        for (const x of await searchMedia(type, { sort: ["TRENDING_DESC"] })) if (!found.has(x.id) && !lib[x.id] && items.length < 30) items.push(x);
+      }
+      rec.items = remember(items);
+    } catch (e) { rec.err = e; }
+    rec.loading = false;
+    if (recs[type] === rec && ui.tab === "search" && ui.searchType === type && !ui.q && !ui.genre) renderSearchResults();
+  }
+  function renderGenres() {
+    const box = $("#genres"); if (!box) return;
+    box.hidden = !!ui.q;
+    const x = box.firstElementChild ? box.firstElementChild.scrollLeft : 0;
+    box.innerHTML = `<div class="tabs" role="group" aria-label="Genere">${["", ...SEARCH_GENRES].map(g => `<button type="button" data-genre="${esc(g)}" aria-pressed="${ui.genre === g}">${g ? esc(GENRE_IT[g] || g) : "Consigliati"}</button>`).join("")}</div>`;
+    box.firstElementChild.scrollLeft = x;
+    settleTabs();
+  }
+  async function runSearch() {
+    const seq = ++searchSeq;
+    renderGenres();
+    if (!ui.q && !ui.genre) { searchResults = null; searchErr = null; renderSearchResults(); return; }
+    searchErr = null;
+    const box = $("#results"); if (box) box.innerHTML = skeletonGrid(9);
+    try {
+      const vars = { sort: ui.q ? ["SEARCH_MATCH", "POPULARITY_DESC"] : ["POPULARITY_DESC"] };
+      if (ui.q) vars.s = ui.q;
+      if (ui.genre) vars.genre = ui.genre;
+      const found = await searchMedia(ui.searchType, vars);
+      if (seq !== searchSeq) return;
+      searchResults = remember(found);
+    } catch (e) { if (seq !== searchSeq) return; searchErr = e; }
+    renderSearchResults();
+  }
+  function renderSearchResults() {
+    const box = $("#results"); if (!box) return;
+    if (searchErr) { box.innerHTML = errorHTML(searchErr, "retry-search"); return; }
+    if (!searchResults) {
+      loadRecs(ui.searchType);
+      const rec = recs[ui.searchType];
+      box.innerHTML = rec.err ? errorHTML(rec.err, "retry-recs") : `<div><h2 class="sec-t">${!rec.items ? "Cerco qualcosa per te" : rec.personal ? "Consigliati per te" : "Popolari adesso"}</h2>${rec.personal ? `<p class="hint-small">In base ai titoli della tua lista</p>` : ""}</div>${rec.items ? `<div class="grid">${rec.items.map(m => posterHTML(m)).join("")}</div>` : skeletonGrid(9)}`;
+      return;
+    }
+    if (!searchResults.length) { box.innerHTML = `<div class="msg"><h3>Nessun risultato</h3><p>Prova con il titolo originale o in inglese, oppure cerca in un'altra sezione.</p><div class="ext-links">${SECTIONS.filter(x => x[0] !== ui.searchType).map(([id, n]) => `<button type="button" class="btn" data-stype="${id}">Cerca in ${n}</button>`).join("")}</div></div>`; return; }
+    box.innerHTML = `<div class="grid">${searchResults.map(m => posterHTML(m)).join("")}</div>`;
+  }
+  function renderSearch() {
+    view.innerHTML = `<header class="topbar col">
+        <h1 class="page-title">Cerca</h1>
+        <label class="searchbox">${ICON.search}<input id="q" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="One Piece, Frieren, Solo Leveling…" value="${esc(ui.q)}"><span class="sr">Cerca un titolo</span></label>
+        ${segHTML("stype", ui.searchType)}
+      </header>
+      <div id="genres"></div>
+      <div class="pad stack-v" id="results" style="padding-top:16px"></div>`;
+    renderGenres();
+    const q = $("#q");
+    q.addEventListener("input", () => { ui.q = q.value.trim(); if (ui.q) ui.genre = ""; clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 380); });
+    q.addEventListener("keydown", e => { if (e.key === "Enter") { clearTimeout(searchTimer); runSearch(); q.blur(); } });
+    if (searchResults || searchErr) renderSearchResults(); else if (ui.q || ui.genre) runSearch(); else renderSearchResults();
+  }
+
+  /* --- la mia lista --- */
+  function renderList() {
+    if (!auth) {
+      view.innerHTML = `<header class="topbar"><h1 class="page-title">La mia lista</h1></header><div class="pad" style="padding-top:20px">${loginCardHTML()}</div>`;
+      return;
+    }
+    const type = ui.listType;
+    const all = entries().filter(e => secOf(e) === type);
+    const counts = Object.fromEntries(Object.keys(STATUS).map(s => [s, all.filter(e => e.status === s).length]));
+    const statuses = STATUS_ORDER.concat(counts.REPEATING ? ["REPEATING"] : []);
+    if (!statuses.includes(ui.listStatus)) ui.listStatus = "CURRENT";
+    const list = all.filter(e => e.status === ui.listStatus).sort((a, b) => b.updatedAt - a.updatedAt);
+    const now = Date.now() / 1000;
+    const upcoming = type === "ANIME" ? entries().filter(e => e.type === "ANIME" && (e.status === "CURRENT" || e.status === "PLANNING" || e.status === "REPEATING") && e.airing && e.airing.airingAt > now).sort((a, b) => a.airing.airingAt - b.airing.airingAt) : [];
+    const mk = st => `<button type="button" data-lstatus="${st}" aria-pressed="${ui.listStatus === st}">${esc(statusLabel(st, { type }))}<b>${counts[st]}</b></button>`;
+
+    const rows = list.map(e => {
+      const denom = e.total || latestOf(e) || 0;
+      const p = denom ? Math.min(100, Math.round(e.progress / denom * 100)) : 0;
+      const last = latestOf(e);
+      const behind = last !== null && (e.type === "ANIME" || e.mediaStatus !== "FINISHED") ? last - e.progress : 0;
+      const sub = [];
+      if (behind > 0 && (e.status === "CURRENT" || e.status === "REPEATING")) sub.push(`<span class="new">${behind} ${behind === 1 ? "nuovo" : "nuovi"}</span>`);
+      else if (e.airing && e.airing.airingAt > now) sub.push(`ep. ${e.airing.episode} ${countdown(e.airing.airingAt - now)}`);
+      if (e.score) sub.push(`★ ${e.score}`);
+      return `<div class="entry">
+        <button type="button" class="cov" data-open="${e.id}" aria-label="Apri ${esc(e.titleText)}">${e.cover ? `<img src="${esc(e.cover)}" alt="" loading="lazy">` : ""}</button>
+        <button type="button" class="mid" data-open="${e.id}">
+          <span class="t">${esc(e.titleText)}</span>
+          <span class="sub">${isManga(e) ? "Capitolo" : "Episodio"} ${e.progress}${e.total ? " di " + e.total : ""}${sub.length ? ", " + sub.join(", ") : ""}</span>
+          ${denom && e.status !== "COMPLETED" && e.status !== "PLANNING" ? `<span class="bar${p >= 100 ? " full" : ""}"><span style="width:${p}%"></span></span>` : ""}
+        </button>
+        ${canPlus(e) ? `<button type="button" class="plus" data-plus="${e.id}" aria-label="Segna il prossimo ${esc(unit(e, 1))} di ${esc(e.titleText)}">+1</button>` : `<span class="plus done" aria-hidden="true">${e.status === "COMPLETED" ? ICON.check : ICON.clock}</span>`}
+      </div>`;
+    }).join("");
+
+    const emptyMsg = all.length === 0
+      ? `<div class="msg"><h3>Nessun ${SECTIONS.find(x => x[0] === type)[1].toLowerCase()} nella lista</h3><p>Cerca un titolo o sfoglia Scopri, poi tocca "Aggiungi alla lista" nella sua scheda.</p><button class="btn primary" type="button" data-tab-go="search">Cerca un titolo</button></div>`
+      : `<div class="msg"><h3>Niente qui</h3><p>Nessun titolo in "${esc(statusLabel(ui.listStatus, { type }))}".</p></div>`;
+
+    view.innerHTML = `<header class="topbar col">
+        <div class="row"><h1 class="page-title">La mia lista</h1><span class="sync" data-sync="${syncState}">${syncHTML()}</span></div>
+        ${segHTML("ltype", type)}
+        <div class="tabs" role="group" aria-label="Stato">${statuses.map(mk).join("")}</div>
+      </header>
+      ${legacyCount ? `<div class="install" style="margin-top:12px"><div><p><b>${legacyCount} titoli salvati solo su questo telefono</b></p><p>Importali sul tuo account AniList per non perderli.</p><button class="btn primary mini-btn" type="button" data-action="import-legacy">${importing ? "Importazione…" : "Importa ora"}</button></div></div>` : ""}
+      <div class="pad" style="padding-top:8px">${upcoming.length && ui.listStatus === "CURRENT" ? `<div class="fold-w" style="margin-bottom:26px">${foldHTML("upcoming", "Prossime uscite", countdown(upcoming[0].airing.airingAt - now), upcoming.map(e => `<button type="button" class="up" data-open="${e.id}"><span>${esc(e.titleText)}</span><span>ep. ${e.airing.episode} ${countdown(e.airing.airingAt - now)}</span></button>`).join(""))}</div>` : ""}</div>
+      <div class="pad" style="padding-top:12px">${list.length ? `<div class="entries">${rows}</div>` : emptyMsg}</div>`;
+    refreshAiring(false);
+  }
+
+  /* --- profilo --- */
+  const MODES = { auto: "Automatico", light: "Chiaro", dark: "Scuro" };
+  const modeHTML = () => `<div><div class="seg" role="group" aria-label="Luminosità">${Object.entries(MODES).map(([k, n]) => `<button type="button" data-mode-set="${k}" aria-pressed="${ui.mode === k}">${n}</button>`).join("")}</div></div>`;
+  function renderProfile() {
+    if (!auth) {
+      view.innerHTML = `<header class="topbar"><h1 class="page-title">Profilo</h1></header>
+        <div class="pad profile">${loginCardHTML()}
+        ${foldHTML("look", "Aspetto", MODES[ui.mode], modeHTML())}${foldHTML("install", "Installa l'app", "", installBanner(true))}
+        <p class="fine" style="margin-top:24px">Kioku for AniList è un'app non ufficiale. Catalogo e liste da <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>.</p></div>`;
+      return;
+    }
+    const s = computeStats();
+    const c = s.c;
+    const days = c.minutes / 1440;
+    const rated = entries().filter(e => e.score > 0);
+    const avg = rated.length ? (rated.reduce((a, e) => a + e.score, 0) / rated.length).toFixed(1).replace(".", ",") : "–";
+    const gtop = Object.entries(c.gAll).sort((a, b) => b[1] - a[1]).slice(0, 6);
+    const gmax = gtop.length ? gtop[0][1] : 1;
+    const pct = Math.min(100, Math.round(s.into / s.need * 100));
+    const nextMascot = MASCOT[s.mascot + 1];
+    const gotCount = s.badges.size;
+    const badgeList = [...BADGES].sort((a, b) => (s.badges.has(b.id) - s.badges.has(a.id)));
+
+    const medals = `<div class="badges">${badgeList.map(b => badgeHTML(b, s)).join("")}</div>`;
+    const fresh = newRewards();
+    const themes = `<div class="scroller themes" role="group" aria-label="Temi">${SKINS.map(k => {
+      const ok = isUnlocked(k, s), on = document.documentElement.dataset.skin === k.id;
+      return `<button type="button" class="theme ${on ? "on" : ""} ${ok ? "" : "locked"}" ${ok ? `data-skin="${k.id}" aria-pressed="${on}"` : `data-locked="${k.id}"`}>
+        <span class="pv-w">${previewHTML(k)}${ok ? "" : `<span class="lk">${ICON.lock}</span>`}</span>
+        <b>${esc(k.name)}</b><small>${on ? "In uso" : !ok ? esc(reqText(k)) : fresh.includes(k.id) ? '<span class="new">Nuovo</span>' : "Usa"}</small></button>`; }).join("")}</div>`;
+    const frames = `<div class="swatches">${FRAMES.map(f => { const ok = isUnlocked(f, s), on = frameNow() === f.id; return `<button type="button" class="sw-btn ${on ? "on" : ""} ${ok ? "" : "locked"}" ${ok ? `data-frame="${f.id}" aria-pressed="${on}"` : `data-locked="${f.id}"`}>
+      <span class="ava mini" data-frame="${f.id}" style="--s:52px">${auth.user.avatar ? `<img src="${esc(auth.user.avatar)}" alt="">` : '<span class="ava-ph"></span>'}${ok ? "" : `<span class="lk">${ICON.lock}</span>`}</span>${esc(f.name)}<small>${on ? "In uso" : !ok ? esc(reqText(f)) : fresh.includes(f.id) ? '<span class="new">Nuova</span>' : "Usa"}</small></button>`; }).join("")}</div>`;
+    const stats = `<div class="stats">
+        <div class="big"><b>${nf(Math.floor(days))} giorni e ${Math.floor((days % 1) * 24)} ore</b>passati a guardare anime</div>
+        <div><b>${nf(c.eps)}</b>episodi visti</div><div><b>${nf(c.chaps)}</b>capitoli letti</div>
+        <div><b>${c.completed}</b>titoli completati</div><div><b>${avg}</b>voto medio su ${rated.length}</div>
+      </div>
+      ${gtop.length ? `<div><h4>I tuoi generi</h4>${gtop.map(([g, n]) => `<div class="gb"><span>${esc(GENRE_IT[g] || g)}</span><span class="bar"><span style="width:${n / gmax * 100}%"></span></span><b>${n}</b></div>`).join("")}</div>` : ""}`;
+    const rules = `<p class="hint-small">${nextMascot ? `La tua lanterna si evolve al livello ${nextMascot.level}.` : "La tua lanterna ha raggiunto la forma finale."}</p><ul class="xp-rules">
+        <li>Episodio visto<b>+${XP.episode}</b></li><li>Capitolo letto<b>+${XP.chapter}</b></li>
+        <li>Titolo completato<b>+${XP.completed}</b></li><li>Voto a un titolo<b>+${XP.rated}</b></li>
+        <li>Titolo aggiunto<b>+${XP.inList}</b></li><li>Ogni giorno in cui usi Kioku<b>+${XP.activeDay}</b></li></ul>`;
+    const account = `<p class="hint-small">La lista si sincronizza su tutti i dispositivi in cui accedi con questo account AniList.</p>
+      <div class="btnrow"><button class="btn mini-btn" type="button" data-action="refresh">Aggiorna ora</button>
+        ${auth.user.url ? `<a class="btn mini-btn ghost" href="${esc(auth.user.url)}" target="_blank" rel="noopener">Profilo AniList</a>` : ""}
+        <button class="btn mini-btn danger" type="button" data-action="logout">Esci</button></div>`;
+
+    const strip = view.querySelector(".themes"), stripX = strip ? strip.scrollLeft : 0;
+    view.innerHTML = `<header class="topbar"><h1 class="page-title">Profilo</h1><span class="sync" data-sync="${syncState}">${syncHTML()}</span></header>
+      <div class="pad profile">
+        <section class="me">
+          ${mascotSVG(s.mascot, 132)}
+          <div class="me-id">${avatarHTML(46)}<h2 class="me-name">${esc(auth.user.name)}</h2></div>
+          <div class="xpbar" role="progressbar" aria-valuemin="0" aria-valuemax="${s.need}" aria-valuenow="${s.into}" aria-label="Esperienza"><span style="width:${pct}%"></span></div>
+          <p class="me-rank"><b>Livello ${s.level}</b>, ${esc(s.rank)}</p>
+          <p class="me-next">${esc(nextRewardText(s))}</p>
+          <div class="nums">
+            <div><b>${s.streak}</b><span>${s.streak === 1 ? "giorno" : "giorni"} di fila</span></div>
+            <div><b>${gotCount}</b><span>medaglie</span></div>
+            <div><b>${c.completed}</b><span>completati</span></div>
+          </div>
+        </section>
+        <section class="look">
+          <div class="sec-h"><h2 class="sec-t">Temi</h2><span>${SKINS.filter(k => isUnlocked(k, s)).length} di ${SKINS.length}</span></div>
+          ${themes}
+          ${modeHTML()}
+        </section>
+        ${foldHTML("frames", "Cornici dell'avatar", `${FRAMES.filter(f => isUnlocked(f, s)).length} di ${FRAMES.length}`, frames)}
+        ${foldHTML("medals", "Medaglie", `${gotCount} di ${BADGES.length}`, medals)}
+        ${foldHTML("stats", "Statistiche", "", stats)}
+        ${foldHTML("xp", "Punti e livelli", `${nf(s.into)} / ${nf(s.need)} XP`, `<p class="hint-small">${nf(s.xp)} XP in tutto. Il tuo record è di ${s.best} giorni di fila.</p>` + rules)}
+        ${isStandalone() ? "" : foldHTML("install", "Installa l'app", "", installBanner(true))}
+        ${foldHTML("account", "Account", esc(auth.user.name), account)}
+        <p class="fine" style="margin-top:24px">Kioku for AniList è un'app non ufficiale. Catalogo, copertine e liste da <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>. Le trame sono in inglese.</p>
+      </div>`;
+    view.querySelector(".themes").scrollLeft = stripX;
+  }
+
+  /* ================= scheda dettaglio ================= */
+  const detailEl = $("#detail");
+  const detailStack = [];
+  let detailData = null;
+
+  function openDetail(id, push = true) {
+    id = +id;
+    if (push) { detailStack.push(id); history.pushState({ detail: id }, ""); }
+    detailEl.hidden = false;
+    document.body.style.overflow = "hidden";
+    const basic = mediaCache.get(id) || (lib[id] ? { ...lib[id], title: null } : null);
+    detailData = basic && basic.description !== undefined ? basic : null;
+    renderDetail(id, basic, !detailData);
+    detailEl.scrollTop = 0;
+    if (!detailData) {
+      gql(Q_DETAIL, { id }, { ttl: 60 * 60e3 }).then(d => {
+        const m = d.Media; if (!m) throw new Error("Titolo non trovato");
+        remember([m]);
+        (m.relations && m.relations.edges || []).forEach(e => remember([e.node]));
+        (m.recommendations && m.recommendations.nodes || []).forEach(n => n.mediaRecommendation && remember([n.mediaRecommendation]));
+        mediaCache.set(m.id, m);
+        if (lib[m.id]) { lib[m.id] = { ...lib[m.id], ...snapshotMedia(m) }; saveLib(); }
+        fetchLatest([snapshotMedia(m)]).then(ok => { if (ok && detailStack[detailStack.length - 1] === id && lib[id] && document.activeElement.id !== "d-prog" && document.activeElement.id !== "d-notes") rerenderTrack(); }).catch(() => {});
+        if (detailStack[detailStack.length - 1] === id) { detailData = m; renderDetail(id, m, false); }
+      }).catch(err => {
+        if (detailStack[detailStack.length - 1] === id) { const box = $("#d-rest"); if (box) box.innerHTML = errorHTML(err, "retry-detail"); }
+      });
+    }
+  }
+  let ignorePop = 0;
+  function hideDetail() {
+    detailEl.hidden = true; detailEl.innerHTML = ""; detailData = null;
+    document.body.style.overflow = "";
+    if (ui.tab === "list" || ui.tab === "profile") { const y = window.scrollY; render(); window.scrollTo(0, y); }
+    else updateBadges();
+  }
+  function closeDetail(fromPop) {
+    if (!fromPop) { ignorePop++; history.back(); }
+    detailStack.pop();
+    if (detailStack.length) { openDetail(detailStack[detailStack.length - 1], false); return; }
+    hideDetail();
+  }
+  function closeAllDetails() {
+    const n = detailStack.length;
+    if (n) { ignorePop++; history.go(-n); }
+    detailStack.length = 0;
+    hideDetail();
+  }
+  function updateBadges() {
+    const home = $("#home-top"); if (home) { const sc = home.querySelector(".scroller"), x = sc ? sc.scrollLeft : 0; home.innerHTML = homeTopHTML(); const s2 = home.querySelector(".scroller"); if (s2) s2.scrollLeft = x; }
+    document.querySelectorAll("#view .poster[data-open]").forEach(p => {
+      const e = lib[+p.dataset.open];
+      const art = p.querySelector(".art"); if (!art || p.closest("#home-top")) return;
+      let b = art.querySelector(".badge-lib");
+      if (!e) { if (b) b.remove(); return; }
+      if (!b) { art.insertAdjacentHTML("beforeend", `<span class="badge-lib">${ICON.check}</span>`); b = art.querySelector(".badge-lib"); }
+      b.className = "badge-lib s-" + e.status;
+    });
+    const chip = view.querySelector(".lvl-chip"); if (chip) chip.outerHTML = levelChip();
+  }
+
+  function trackBoxHTML(m) {
+    const e = lib[m.id];
+    const total = totalOf(m) || (e && e.total);
+    if (!e) {
+      return `<div class="track-box new"><button type="button" class="btn primary wide" data-action="pick-status">${ICON.plus}Aggiungi alla lista</button>
+        ${auth ? "" : `<p class="hint-small">Serve un account AniList gratuito.</p>`}</div>`;
+    }
+    const st = STATUS[e.status] || STATUS.CURRENT, last = latestOf(e);
+    const extra = [e.score ? `${e.score}/10` : "", e.notes ? "con note" : ""].filter(Boolean).join(", ") || "Aggiungi";
+    return `<div class="track-box">
+      <div class="t-top">
+        <button type="button" class="status-btn" data-action="pick-status"><span class="dot" style="background:${st.color}"></span>${esc(statusLabel(e.status, e))}${ICON.chev}</button>
+        ${last !== null && e.progress > last && !e.total ? `<button type="button" class="link" data-action="catch-up">Riporta a ${last}</button>`
+          : e.total && (last === null || last >= e.total) && e.progress < e.total ? `<button type="button" class="link" data-action="all-done">Tutto ${isManga(e) ? "letto" : "visto"}</button>`
+          : last && e.progress < last ? `<button type="button" class="link" data-action="catch-up">Segna fino a ${last}</button>` : ""}
+      </div>
+      <div class="stepper">
+        <button type="button" data-action="minus" aria-label="Meno uno">−</button>
+        <div class="val"><input id="d-prog" type="number" inputmode="numeric" min="0" ${total ? `max="${total}"` : ""} value="${e.progress}" aria-label="${isManga(e) ? "Capitoli letti" : "Episodi visti"}, tocca per scrivere il numero"><div class="of">${total ? "di " + total + " " + unit(e, total) : last ? `${isManga(e) ? "su circa" : "su"} ${last} usciti` : unit(e, 2) + (isManga(e) ? " letti" : " visti")}</div></div>
+        <button type="button" class="add" data-action="plus" aria-label="Più uno">+</button>
+      </div>
+      ${foldHTML("vote", "Voto e note", extra, `<div class="score-row" role="group" aria-label="Il tuo voto">${Array.from({ length: 10 }, (_, i) => `<button type="button" data-score="${i + 1}" class="${e.score === i + 1 ? "on" : ""}" aria-pressed="${e.score === i + 1}" aria-label="Voto ${i + 1}">${i + 1}</button>`).join("")}</div>
+        <div><label class="lab" for="d-notes">Note personali</label><textarea id="d-notes" class="notes" placeholder="Dove lo guardi, cosa ne pensi…">${esc(e.notes || "")}</textarea></div>`)}
+    </div>`;
+  }
+
+  function renderDetail(id, m, loading) {
+    if (!m) {
+      detailEl.innerHTML = `<div class="d-top"><button class="icon-btn" type="button" data-action="close-detail" aria-label="Indietro">${ICON.back}</button></div>
+        <div class="d-banner"></div><div class="pad" id="d-rest" style="padding-top:20px">${skeletonGrid(3)}</div>`;
+      return;
+    }
+    const e = lib[id];
+    const isFull = !!(m.title && m.description !== undefined);
+    const t = m.title ? titleOf(m) : m.titleText;
+    const banner = m.bannerImage || m.banner || coverOf(m);
+    const alt = m.title ? [m.title.english, m.title.native].filter(x => x && x !== t).join(", ") : "";
+    const total = m.title ? totalOf(m) : m.total;
+    const facts = [
+      formatLabel(m.title ? m : e), yearOf(m) || m.year,
+      (MSTATUS[m.title ? m.status : m.mediaStatus] || "").toLowerCase(),
+      total ? `${total} ${unit(m, total)}` : (isManga(m) && m.volumes ? `${m.volumes} volumi` : ""),
+      m.duration && !isManga(m) ? `${m.duration} min` : "",
+      m.averageScore ? `★\u00a0${(m.averageScore / 10).toFixed(1).replace(".", ",")} su AniList` : "",
+      m.studios && m.studios.nodes && m.studios.nodes.length ? m.studios.nodes.map(s => s.name).join(", ") : "",
+    ].filter(Boolean).map(esc).join(", ");
+    const now = Date.now() / 1000;
+    const nae = m.nextAiringEpisode || m.airing;
+    const airing = nae && nae.airingAt > now ? `<p class="airing"><b>Episodio ${nae.episode} ${countdown(nae.airingAt - now)}</b>, ${esc(airDate(nae.airingAt))}</p>` : "";
+    const desc = isFull ? cleanDesc(m.description) : "";
+
+    let rest = "";
+    if (loading && !isFull) rest = `<div class="d-sec"><div class="sk" style="height:110px"></div></div>`;
+    else if (isFull) {
+      const rels = (m.relations && m.relations.edges || []).filter(ed => ["SEQUEL", "PREQUEL", "ADAPTATION", "SOURCE", "SIDE_STORY", "SPIN_OFF", "PARENT", "ALTERNATIVE"].includes(ed.relationType)).map(ed => ed.node).filter(Boolean);
+      const recs = (m.recommendations && m.recommendations.nodes || []).map(n => n.mediaRecommendation).filter(Boolean);
+      const chars = (m.characters && m.characters.nodes || []).filter(c => c && c.name);
+      const trailer = m.trailer && m.trailer.site === "youtube" ? `https://www.youtube.com/watch?v=${encodeURIComponent(m.trailer.id)}` : "";
+      const watch = (m.externalLinks || []).filter(l => l.type === "STREAMING" && /^https?:/.test(l.url)).slice(0, 6);
+      rest = `
+        ${desc ? `<section class="d-sec"><h3>Trama</h3><p class="desc clamp" id="desc">${esc(desc)}</p>${desc.length > 280 ? `<button class="link" type="button" data-action="more">Leggi tutto</button>` : ""}</section>` : ""}
+        ${trailer || watch.length ? `<section class="d-sec"><h3>${watch.length ? "Dove guardarlo" : "Trailer"}</h3><div class="ext-links">
+          ${trailer ? `<a class="btn mini-btn" href="${esc(trailer)}" target="_blank" rel="noopener">${ICON.play}Trailer</a>` : ""}
+          ${watch.map(l => `<a class="btn mini-btn ghost" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.site)}</a>`).join("")}
+        </div></section>` : ""}
+        ${chars.length ? `<section class="d-sec bleed"><h3 class="pad">Personaggi</h3><div class="scroller chars">${chars.map(c => `<div class="ch">${c.image && c.image.medium ? `<img src="${esc(c.image.medium)}" alt="" loading="lazy">` : '<span class="sk"></span>'}<span>${esc(c.name.full)}</span></div>`).join("")}</div></section>` : ""}
+        ${rels.length ? `<div class="bleed">${railHTML("Collegati", rels)}</div>` : ""}
+        ${recs.length ? `<div class="bleed">${railHTML("Ti potrebbe piacere", recs)}</div>` : ""}
+        ${e ? `<div class="d-sec"><button class="btn danger" type="button" data-action="remove" id="rm-btn">Rimuovi dalla lista</button></div>` : ""}
+        ${m.siteUrl ? `<p class="fine" style="margin-top:24px"><a href="${esc(m.siteUrl)}" target="_blank" rel="noopener">Vedi su AniList</a></p>` : ""}`;
+    }
+
+    detailEl.innerHTML = `<div class="detail-inner">
+      <div class="d-top"><button class="icon-btn" type="button" data-action="close-detail" aria-label="Indietro">${ICON.back}</button><span class="d-title" aria-hidden="true">${esc(t)}</span>${detailStack.length > 1 ? `<button class="icon-btn" type="button" data-action="close-all" aria-label="Chiudi">${ICON.close}</button>` : ""}</div>
+      <div class="d-banner" style="background-image:url('${esc(banner)}')"></div>
+      <div class="pad" style="padding-bottom:calc(var(--safe-b) + 40px)">
+        <div class="d-head">
+          ${coverOf(m) ? `<img src="${esc(coverOf(m))}" alt="">` : ""}
+          <div class="tx"><h1${t.length > 45 ? ' class="long"' : ""}>${esc(t)}</h1>${alt ? `<div class="alt">${esc(alt)}</div>` : ""}</div>
+        </div>
+        <p class="facts">${facts}</p>
+        ${(m.genres || []).length ? `<p class="facts" style="margin-top:4px">${m.genres.map(g => esc(GENRE_IT[g] || g)).join(", ")}</p>` : ""}
+        ${airing}
+        <div id="d-track">${m.type ? trackBoxHTML(m) : ""}</div>
+        <div id="d-rest">${rest}</div>
+      </div></div>`;
+  }
+  detailEl.addEventListener("scroll", () => {
+    const head = detailEl.querySelector(".d-head"), top = detailEl.querySelector(".d-top");
+    if (head && top) top.classList.toggle("stuck", head.getBoundingClientRect().top < 40);
+  }, { passive: true });
+  function currentDetailMedia() {
+    const id = detailStack[detailStack.length - 1];
+    return detailData && detailData.id === id ? detailData : (mediaCache.get(id) || lib[id]);
+  }
+  function rerenderTrack() {
+    const m = currentDetailMedia(); if (!m) return;
+    const box = $("#d-track"); if (box) box.innerHTML = trackBoxHTML(m);
+  }
+
+  /* --- sheet: stato e accesso --- */
+  const sheet = $("#sheet"), scrim = $("#sheet-scrim");
+  function showSheet(html) { sheet.innerHTML = `<div class="grab"></div>${html}`; sheet.hidden = false; scrim.hidden = false; }
+  function closeSheet() { sheet.hidden = true; scrim.hidden = true; sheet.innerHTML = ""; }
+  scrim.addEventListener("click", closeSheet);
+
+  let wantAdd = null;
+  function openStatusSheet() {
+    if (!auth) { openLoginSheet(); wantAdd = detailStack[detailStack.length - 1]; return; }
+    const m = currentDetailMedia(); if (!m) return;
+    const e = lib[m.id];
+    showSheet(`<h4>${esc(m.title ? titleOf(m) : m.titleText)}</h4>
+      ${STATUS_ORDER.map(s => `<button type="button" class="opt ${e && e.status === s ? "on" : ""}" data-setstatus="${s}"><span class="dot" style="background:${STATUS[s].color}"></span>${esc(statusLabel(s, m))}${e && e.status === s ? `<span class="ck">${ICON.check}</span>` : ""}</button>`).join("")}
+      ${e ? `<button type="button" class="opt remove" data-action="remove-now">Rimuovi dalla lista</button>` : ""}`);
+  }
+  function openLoginSheet() {
+    const url = authorizeUrl();
+    if (!url) {
+      showSheet(`<h4>Accesso non ancora configurato</h4><p class="sheet-p">Chi gestisce l'app deve inserire l'ID client AniList nel file <b>config.js</b>.</p>`);
+      return;
+    }
+    showSheet(`<h4>Accedi con AniList</h4>
+      <ol class="steps">
+        <li><span>1</span><div><b>Apri AniList</b> e accedi, oppure crea un account gratuito.</div></li>
+        <li><span>2</span><div>Tocca <b>Authorize</b> per collegare Kioku.</div></li>
+        <li><span>3</span><div>Copia il <b>codice</b> che appare e incollalo qui sotto.</div></li>
+      </ol>
+      <a class="btn primary" href="${esc(url)}" target="_blank" rel="noopener" style="width:100%">Apri AniList</a>
+      <label for="tok" class="lab">Codice di accesso</label>
+      <div class="tok-row">
+        <textarea id="tok" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Incolla qui il codice (eyJ0eXAi…)"></textarea>
+        <button type="button" class="btn" data-action="paste-token">Incolla</button>
+      </div>
+      <p class="hint-small" id="tok-msg"></p>
+      <button type="button" class="btn" data-action="submit-token" style="width:100%;margin-top:4px">Accedi</button>`);
+  }
+  async function submitToken() {
+    const ta = $("#tok"), msg = $("#tok-msg"), btn = sheet.querySelector('[data-action="submit-token"]');
+    if (!ta) return;
+    btn.disabled = true; btn.textContent = "Accesso in corso…"; msg.textContent = ""; msg.classList.remove("err");
+    try {
+      await loginWithToken(ta.value);
+      closeSheet(); applySkin();
+      toast(`Ciao ${auth.user.name}! Lista sincronizzata`);
+      if (!detailEl.hidden) {
+        rerenderTrack();
+        if (wantAdd && wantAdd === detailStack[detailStack.length - 1] && !lib[wantAdd]) openStatusSheet();
+      } else render();
+      wantAdd = null;
+    } catch (e) {
+      msg.textContent = e.message; msg.classList.add("err");
+      btn.disabled = false; btn.textContent = "Accedi";
+    }
+  }
+
+  function showInList(e) { ui.listType = secOf(e); ui.listStatus = e.status; scrollPos.list = 0; saveUi(); }
+  // Se la linguetta è vuota ma ci sono titoli altrove, apre la prima piena
+  function fillListTab() {
+    const of = t => entries().filter(e => secOf(e) === t);
+    if (!of(ui.listType).length) { const other = SECTIONS.find(x => of(x[0]).length); if (other) ui.listType = other[0]; }
+    const all = of(ui.listType);
+    if (all.length && !all.some(e => e.status === ui.listStatus)) ui.listStatus = [...STATUS_ORDER, "REPEATING"].find(s => all.some(e => e.status === s));
+  }
+  function applyStatus(st) {
+    const m = currentDetailMedia(); if (!m) return;
+    const e = lib[m.id];
+    const total = (m.title ? totalOf(m) : m.total) || (e && e.total);
+    const patch = { status: st };
+    if (st === "COMPLETED" && total) patch.progress = total;
+    const ne = setEntry(m.title ? m : e, patch); if (!ne) return;
+    showInList(ne);
+    closeSheet();
+    toast(e ? `Spostato in "${statusLabel(st, m)}"` : `Aggiunto a "${statusLabel(st, m)}"`, ne._xp);
+    if (detailData) renderDetail(m.id, detailData, false); else rerenderTrack();
+  }
+
+  /* ================= router + eventi ================= */
+  const hookOf = el => {
+    const at = el && [...el.attributes].find(a => a.name.startsWith("data-")); if (!at) return "";
+    return `${el.tagName.toLowerCase()}[${at.name}="${CSS.escape(at.value)}"]`;
+  };
+  function keepFocus(el) {
+    const box = el.closest("#sheet,#detail,#celebrate,.tabbar,#view"), sel = hookOf(el);
+    if (!box || !sel) return;
+    setTimeout(() => {
+      if (el.isConnected || document.activeElement !== document.body) return;
+      const same = box.querySelector(sel); (same || box).focus({ preventScroll: true });
+    }, 0);
+  }
+  // Pannelli: il fuoco entra all'apertura, lo sfondo diventa inerte, alla chiusura si torna al punto di partenza
+  const layers = [$("#celebrate"), $("#sheet"), $("#detail")], openers = new Map();
+  let lastFocus = null;
+  document.addEventListener("focusin", ev => { lastFocus = ev.target; });
+  document.addEventListener("pointerdown", ev => { const b = ev.target.closest("button,a,input,textarea,summary"); if (b) lastFocus = b; }, true);
+  function syncLayers(changed) {
+    const top = layers.find(l => !l.hidden);
+    layers.forEach(l => { l.inert = !!top && l !== top; });
+    $("#app").inert = !!top;
+    $(".tabbar").inert = !!top && top !== $("#detail"); // nelle schede la barra resta usabile
+    changed.forEach(l => {
+      if (!l.hidden && !openers.has(l)) { openers.set(l, { el: lastFocus, sel: hookOf(lastFocus) }); if (l === top) l.focus({ preventScroll: true }); }
+      else if (l.hidden && openers.has(l)) {
+        const o = openers.get(l); openers.delete(l);
+        const back = o.el && o.el.isConnected ? o.el : o.sel && (top || $("#view")).querySelector(o.sel);
+        (back || top || $("#view")).focus({ preventScroll: true });
+      }
+    });
+  }
+  const layerWatch = new MutationObserver(ms => syncLayers(new Set(ms.map(m => m.target))));
+  layers.forEach(l => { l.tabIndex = -1; layerWatch.observe(l, { attributes: true, attributeFilter: ["hidden"] }); });
+  // La linguetta scelta resta visibile, con una sfumatura dove c'è altro
+  function settleTabs() {
+    document.querySelectorAll(".tabs").forEach(row => {
+      const on = row.querySelector('[aria-pressed="true"]');
+      if (on) { const a = on.offsetLeft - row.offsetLeft, over = a + on.offsetWidth + 56 - row.clientWidth; if (over > row.scrollLeft) row.scrollLeft = over; if (a - 40 < row.scrollLeft) row.scrollLeft = Math.max(0, a - 40); }
+      const edge = () => { row.classList.toggle("more", row.scrollLeft + row.clientWidth < row.scrollWidth - 4); row.classList.toggle("less", row.scrollLeft > 4); };
+      row.addEventListener("scroll", edge, { passive: true }); edge();
+    });
+  }
+  window.addEventListener("resize", settleTabs);
+  const tabs = [...document.querySelectorAll(".tabbar button")];
+  function render() {
+    applySkin();
+    tabs.forEach(b => b.setAttribute("aria-current", b.dataset.tab === ui.tab ? "page" : "false"));
+    if (ui.tab === "discover") renderDiscover();
+    else if (ui.tab === "search") renderSearch();
+    else if (ui.tab === "list") renderList();
+    else renderProfile();
+    settleTabs();
+  }
+  function refreshViews() {
+    if (!detailEl.hidden) { rerenderTrack(); return; }
+    const y = window.scrollY;
+    if (ui.tab === "list" || ui.tab === "profile") { render(); window.scrollTo(0, y); }
+    else updateBadges();
+  }
+  function goTab(t) {
+    if (!detailEl.hidden) {
+      const seen = lib[detailStack[detailStack.length - 1]];
+      closeAllDetails();
+      if (ui.tab === t) return;
+      if (t === "list" && seen) showInList(seen); // la lista si apre dove sta il titolo che si guardava
+    }
+    if (ui.tab === t) { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+    scrollPos[ui.tab] = window.scrollY;
+    if (ui.tab === "profile") setNewRewards([]);
+    ui.tab = t; if (t === "list") fillListTab(); saveUi(); render();
+    window.scrollTo(0, scrollPos[t] || 0);
+  }
+  tabs.forEach(b => b.addEventListener("click", () => goTab(b.dataset.tab)));
+
+  document.addEventListener("click", async ev => {
+    commitNote();
+    const el = ev.target.closest("[data-open],[data-plus],[data-action],[data-tab-go],[data-stype],[data-ltype],[data-lstatus],[data-genre],[data-setstatus],[data-score],[data-shelf],[data-mode-set],[data-locked],button[data-skin],button[data-frame]");
+    if (!el || el.disabled) return;
+    if (el.closest("#celebrate") && !el.matches("[data-skin],[data-frame]")) return;
+    const d = el.dataset;
+    keepFocus(el);
+    if (d.locked) { const u = [...SKINS, ...FRAMES].find(x => x.id === d.locked); toast(missingText(u, computeStats())); return; }
+    if (d.skin || d.frame) setNewRewards(newRewards().filter(id => id !== (d.skin || d.frame)));
+    if (d.skin && el.tagName === "BUTTON") { ui.skin = d.skin; saveUi(); applySkin(); if (ui.tab === "profile" && detailEl.hidden) { const y = window.scrollY; render(); window.scrollTo(0, y); } toast(`Tema ${SKINS.find(k => k.id === d.skin).name} applicato`); return; }
+    if (d.frame && el.tagName === "BUTTON") { ui.frame = d.frame; saveUi(); if (ui.tab === "profile" && detailEl.hidden) { const y = window.scrollY; render(); window.scrollTo(0, y); } toast("Cornice applicata"); return; }
+    if (d.modeSet) { ui.mode = d.modeSet; saveUi(); const y = window.scrollY; render(); window.scrollTo(0, y); return; }
+    if (d.shelf) { const box = $("#shelf"), x = box.querySelector(".tabs").scrollLeft; ui.shelf = d.shelf; saveUi(); box.innerHTML = shelfHTML(); box.querySelector(".tabs").scrollLeft = x; settleTabs(); return; }
+    if (d.plus) { plusOne(+d.plus); return; }
+    if (d.open) { openDetail(d.open); return; }
+    if (d.tabGo) { goTab(d.tabGo); return; }
+    if (d.stype) { ui.searchType = d.stype; saveUi(); searchResults = null; searchErr = null; render(); return; }
+    if (d.ltype) { ui.listType = d.ltype; if (entries().some(e => secOf(e) === d.ltype)) fillListTab(); saveUi(); render(); return; }
+    if (d.lstatus) { const x = el.parentNode.scrollLeft; ui.listStatus = d.lstatus; saveUi(); render(); const row = view.querySelector(".tabs"); row.scrollLeft = x; settleTabs(); return; }
+    if ("genre" in d) { ui.genre = d.genre; ui.q = ""; const q = $("#q"); if (q) q.value = ""; runSearch(); window.scrollTo(0, 0); return; }
+    if (d.setstatus) { applyStatus(d.setstatus); return; }
+    if (d.score) {
+      const m = currentDetailMedia(); const e = m && lib[m.id]; if (!e) return;
+      const s = +d.score; const ne = setEntry(e, { score: e.score === s ? 0 : s });
+      if (ne && ne._xp > 0) toast(`Voto ${s}/10`, ne._xp);
+      rerenderTrack(); return;
+    }
+    const m = currentDetailMedia();
+    const e = m && lib[m.id];
+    switch (d.action) {
+      case "close-detail": closeDetail(false); break;
+      case "close-all": closeAllDetails(); break;
+      case "pick-status": openStatusSheet(); break;
+      case "login": openLoginSheet(); break;
+      case "paste-token": {
+        try { const t = await navigator.clipboard.readText(); const ta = $("#tok"); if (ta && t) ta.value = t.trim(); }
+        catch { const msg = $("#tok-msg"); if (msg) msg.textContent = "Tieni premuto nel riquadro e scegli Incolla."; }
+        break;
+      }
+      case "submit-token": submitToken(); break;
+      case "logout": {
+        if (!el.classList.contains("armed")) { el.classList.add("armed"); el.textContent = "Tocca di nuovo per uscire"; break; }
+        logout(); toast("Sei uscito"); break;
+      }
+      case "plus": if (e) plusOne(e.id); break;
+      case "minus": if (e && e.progress > 0) { setEntry(e, { progress: e.progress - 1, status: e.status === "COMPLETED" ? "CURRENT" : e.status }); rerenderTrack(); } break;
+      case "all-done": if (e && e.total) { const ne = setEntry(e, { progress: e.total, status: "COMPLETED" }); if (ne) toast(`${shortTitle(e)} completato!`, ne._xp); rerenderTrack(); } break;
+      case "catch-up": { const last = e && latestOf(e); if (!last) break; const ne = setEntry(e, { progress: last, ...(e.status === "PLANNING" ? { status: "CURRENT" } : {}) }); if (ne) toast(`${shortTitle(ne)}, ${unitShort(ne)} ${last}`, ne._xp); rerenderTrack(); break; }
+      case "more": { const p = $("#desc"); if (p) { p.classList.remove("clamp"); el.remove(); } break; }
+      case "remove": {
+        if (!el.classList.contains("armed")) { el.classList.add("armed"); el.textContent = "Tocca di nuovo per rimuovere"; break; }
+        if (e) { removeEntry(e.id); toast("Rimosso dalla lista"); renderDetail(m.id, detailData || m, false); }
+        break;
+      }
+      case "remove-now": if (e) { removeEntry(e.id); closeSheet(); toast("Rimosso dalla lista"); renderDetail(m.id, detailData || mediaCache.get(m.id) || m, false); } break;
+      case "retry-discover": discoverErr = null; loadDiscover(); render(); break;
+      case "retry-search": runSearch(); break;
+      case "retry-detail": { const id = detailStack[detailStack.length - 1]; if (id) openDetail(id, false); break; }
+      case "retry-recs": delete recs[ui.searchType]; renderSearchResults(); break;
+      case "hide-install": ui.installHidden = true; saveUi(); el.closest(".install").remove(); break;
+      case "install": if (deferredInstall) { deferredInstall.prompt(); deferredInstall.userChoice.finally(() => { deferredInstall = null; render(); }); } break;
+      case "import-legacy": importLegacy(); break;
+      case "refresh": await pullLibrary(); refreshAiring(true); fetchActivity(true); toast("Dati aggiornati"); break;
+    }
+  });
+
+  let noteTimer, pendingNote = null;
+  function commitNote() {
+    clearTimeout(noteTimer);
+    const n = pendingNote; pendingNote = null;
+    if (n && lib[n.id]) setEntry(lib[n.id], { notes: n.val }, { silent: true });
+  }
+  window.addEventListener("pagehide", commitNote);
+  document.addEventListener("change", ev => {
+    commitNote();
+    if (ev.target.id === "d-prog") {
+      const m = currentDetailMedia(); const e = m && lib[m.id]; if (!e) return;
+      let v = parseInt(ev.target.value, 10); if (!Number.isFinite(v) || v < 0) v = 0;
+      // Per i manga il numero è una stima: si lascia margine per un capitolo appena uscito
+      const last = latestOf(e), max = last === null ? Infinity : last + (needsLatest(e) ? 5 : 0);
+      if (v > max && !(e.total && v > e.total && max >= e.total)) { v = max; toast(`Finora è uscito fino ${isManga(e) ? "al cap." : "all'ep."} ${last}`); }
+      const patch = { progress: v };
+      if (e.total && v >= e.total) { patch.progress = e.total; patch.status = "COMPLETED"; }
+      else if (v > 0 && (e.status === "PLANNING" || e.status === "COMPLETED")) patch.status = "CURRENT";
+      const ne = setEntry(e, patch); if (ne && ne._xp > 0) toast(`${shortTitle(ne)}, ${unitShort(ne)} ${ne.progress}`, ne._xp);
+      rerenderTrack();
+    }
+  });
+  document.addEventListener("input", ev => {
+    if (ev.target.id === "d-notes") {
+      const m = currentDetailMedia(); const e = m && lib[m.id]; if (!e) return;
+      clearTimeout(noteTimer);
+      pendingNote = { id: e.id, val: ev.target.value.slice(0, 5000) };
+      noteTimer = setTimeout(commitNote, 600);
+    }
+  });
+  window.addEventListener("popstate", () => {
+    if (ignorePop > 0) { ignorePop--; return; }
+    commitNote();
+    if (!sheet.hidden) {
+      closeSheet(); // "indietro" chiude solo il pannello, la scheda resta aperta
+      if (!detailEl.hidden) history.pushState({ detail: detailStack[detailStack.length - 1] }, "");
+      return;
+    }
+    if (!detailEl.hidden) closeDetail(true);
+  });
+  document.addEventListener("keydown", ev => {
+    if (ev.key !== "Escape") return;
+    if (!celebEl.hidden) { celebEl.hidden = true; celebEl.innerHTML = ""; }
+    else if (!sheet.hidden) closeSheet(); else if (!detailEl.hidden) closeDetail(false);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { commitNote(); return; }
+    refreshAiring(false);
+    if (auth) { const last = load("kioku.pull", 0); if (Date.now() - last > 2 * 60e3) { store("kioku.pull", Date.now()); pullLibrary(); } }
+  });
+  window.addEventListener("online", () => { if (auth) scheduleFlush(300); });
+
+  setInterval(() => { if (ui.tab === "list" && detailEl.hidden && sheet.hidden) { const y = window.scrollY, row = view.querySelector(".tabs"), x = row ? row.scrollLeft : 0; renderList(); const row2 = view.querySelector(".tabs"); if (row2) row2.scrollLeft = x; settleTabs(); window.scrollTo(0, y); } }, 60e3);
+
+  /* ================= avvio ================= */
+  (function handleRedirectToken() {
+    const h = location.hash || "";
+    if (/access_token=/.test(h)) {
+      history.replaceState(null, "", location.pathname + location.search);
+      loginWithToken(h).then(() => { toast(`Ciao ${auth.user.name}!`); render(); }).catch(e => toast(e.message));
+    }
+  })();
+  checkLegacy();
+  render();
+  if (auth) {
+    initSeenSilently();
+    store("kioku.pull", Date.now());
+    pullLibrary().then(() => { if (Object.keys(queue).length) scheduleFlush(300); });
+    fetchActivity(false);
+  }
+  refreshAiring(false);
+  if ("serviceWorker" in navigator && location.protocol !== "file:") {
+    window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+  }
+})();

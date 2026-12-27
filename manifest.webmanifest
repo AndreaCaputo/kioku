@@ -1,0 +1,16 @@
+{
+  "name": "Kioku for AniList",
+  "short_name": "Kioku",
+  "description": "Tieni traccia di anime e manga: cerca, segna episodi e capitoli, scopri cosa guardare.",
+  "lang": "it",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#EFF1F7",
+  "theme_color": "#EFF1F7",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
