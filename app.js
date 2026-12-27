@@ -156,6 +156,8 @@
     play: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>',
     search: '<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
     share: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 13v6h14v-6"/></svg>',
+    book: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5zM12 6.5v13"/></svg>',
+    dots: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg>',
     lock: '<svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>',
     flame: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3c1 4 5 5.5 5 10a5 5 0 01-10 0c0-2 1-3.5 2-4.5.3 1.8 1.2 2.6 2 2.8C10.5 9 11 6 12 3z"/></svg>',
     cloud: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 00.6-7.95A6 6 0 006.2 9.1 4.5 4.5 0 007 18z"/></svg>',
@@ -282,8 +284,8 @@
     description(asHtml: false) source season
     studios(isMain: true) { nodes { name } }
     trailer { id site }
-    siteUrl
-    externalLinks { site url type }
+    siteUrl synonyms
+    externalLinks { site url type language }
     characters(perPage: 12, sort: [ROLE, RELEVANCE]) { nodes { name { full } image { medium } } }
     relations { edges { relationType node { ${MEDIA} } } }
     recommendations(perPage: 15, sort: RATING_DESC) { nodes { mediaRecommendation { ${MEDIA} } } }
@@ -292,12 +294,12 @@
   const Q_REFRESH = `query($ids: [Int]) { Page(perPage: 50) { media(id_in: $ids) { id status episodes chapters nextAiringEpisode { episode airingAt } } } }`;
   const Q_VIEWER = `query { Viewer { id name avatar { large medium } siteUrl } }`;
   const Q_COLLECTION = `query($uid: Int, $type: MediaType) { MediaListCollection(userId: $uid, type: $type) { lists { entries {
-    id mediaId status progress score(format: POINT_10) notes updatedAt createdAt media { ${MEDIA} } } } } }`;
+    id mediaId status progress progressVolumes score(format: POINT_10) notes updatedAt createdAt media { ${MEDIA} } } } } }`;
   const Q_ENTRY_ID = `query($uid: Int, $mid: Int) { MediaList(userId: $uid, mediaId: $mid) { id } }`;
   const Q_ACTIVITY = `query($uid: Int, $page: Int) { Page(page: $page, perPage: 50) { pageInfo { hasNextPage }
     activities(userId: $uid, type: MEDIA_LIST, sort: ID_DESC) { ... on ListActivity { createdAt } } } }`;
-  const M_SAVE = `mutation($mediaId: Int, $status: MediaListStatus, $progress: Int, $scoreRaw: Int, $notes: String) {
-    SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, scoreRaw: $scoreRaw, notes: $notes) { id mediaId } }`;
+  const M_SAVE = `mutation($mediaId: Int, $status: MediaListStatus, $progress: Int, $progressVolumes: Int, $scoreRaw: Int, $notes: String) {
+    SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, progressVolumes: $progressVolumes, scoreRaw: $scoreRaw, notes: $notes) { id mediaId } }`;
   const M_DELETE = `mutation($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }`;
 
   /* ================= account AniList ================= */
@@ -360,7 +362,7 @@
         if (!en.media) continue;
         remember([en.media]);
         next[en.mediaId] = {
-          ...snapshotMedia(en.media), entryId: en.id, status: en.status, progress: en.progress || 0,
+          ...snapshotMedia(en.media), entryId: en.id, status: en.status, progress: en.progress || 0, volumes: en.progressVolumes || 0,
           score: Math.round(en.score || 0), notes: en.notes || "", updatedAt: (en.updatedAt || 0) * 1000, addedAt: (en.createdAt || 0) * 1000,
         };
       }
@@ -414,6 +416,7 @@
             // Voto e note solo se cambiati qui: il voto locale è arrotondato e rovinerebbe un 85/100
             if (job.score) vars.scoreRaw = Math.round((e.score || 0) * 10);
             if (job.notes) vars.notes = e.notes || "";
+            if (job.volumes) vars.progressVolumes = e.volumes || 0;
             const r = await gql(M_SAVE, vars, { auth: true, mutation: true });
             if (r && r.SaveMediaListEntry && lib[id]) { lib[id].entryId = r.SaveMediaListEntry.id; saveLib(); }
           }
@@ -442,6 +445,7 @@
     if (op === "save" && prev) {
       job.score = job.score || prev.op === "delete" || !!prev.score;
       job.notes = job.notes || prev.op === "delete" || !!prev.notes;
+      job.volumes = job.volumes || prev.op === "delete" || !!prev.volumes;
     }
     queue[id] = job; touched.set(String(id), Date.now()); saveQueue(); scheduleFlush();
   }
@@ -490,13 +494,13 @@
     if (!auth) { openLoginSheet(); return null; }
     const before = opts.silent ? null : computeStats();
     const prev = lib[m.id];
-    const base = prev || { ...snapshotMedia(m), status: "PLANNING", progress: 0, score: 0, notes: "", addedAt: Date.now(), entryId: null };
+    const base = prev || { ...(m.title ? snapshotMedia(m) : m), status: "PLANNING", progress: 0, volumes: 0, score: 0, notes: "", addedAt: Date.now(), entryId: null };
     const fresh = m.title ? snapshotMedia(m) : {};
     const e = { ...base, ...fresh, ...patch, updatedAt: Date.now() };
     if (e.total && e.progress > e.total) e.progress = e.total;
     if (e.progress < 0) e.progress = 0;
     lib[m.id] = e; saveLib();
-    if (!opts.noSync) enqueue(m.id, "save", { score: "score" in patch, notes: "notes" in patch });
+    if (!opts.noSync) enqueue(m.id, "save", { score: "score" in patch, notes: "notes" in patch, volumes: "volumes" in patch });
     markActiveToday();
     if (before) {
       const after = computeStats();
@@ -903,6 +907,7 @@
   function homeTopHTML() {
     const current = entries().filter(e => e.status === "CURRENT" || e.status === "REPEATING").sort((a, b) => b.updatedAt - a.updatedAt);
     const next = current.find(canPlus);
+    const file = next && fileForNext(next);
     const others = current.filter(e => e !== next).slice(0, 15);
     let focus = "";
     if (next) {
@@ -910,7 +915,7 @@
         <button type="button" class="cov" data-open="${next.id}" aria-label="Apri ${esc(next.titleText)}">${next.cover ? `<img src="${esc(next.cover)}" alt="">` : ""}</button>
         <div class="tx"><p class="why">Riprendi da qui</p><h2>${esc(next.titleText)}</h2>
           <p>${isManga(next) ? "Capitolo" : "Episodio"} ${next.progress + 1}${next.total ? " di " + next.total : ""}</p>
-          <button type="button" class="btn primary" data-plus="${next.id}">${ICON.check}Segna ${isManga(next) ? "letto" : "visto"}</button></div>
+          ${file ? `<button type="button" class="btn primary" data-read="${file.id}">${ICON.book}${file.page > 0 ? "Riprendi" : "Leggi"}</button>` : `<button type="button" class="btn primary" data-plus="${next.id}">${ICON.check}Segna ${isManga(next) ? "letto" : "visto"}</button>`}</div>
       </section>`;
     } else {
       const m = ((discoverData && discoverData.trending && discoverData.trending.media) || []).find(x => !lib[x.id]);
@@ -1080,7 +1085,7 @@
     if (!auth) {
       view.innerHTML = `<header class="topbar"><h1 class="page-title">Profilo</h1></header>
         <div class="pad profile">${loginCardHTML()}
-        ${foldHTML("look", "Aspetto", MODES[ui.mode], modeHTML())}${foldHTML("install", "Installa l'app", "", installBanner(true))}
+        ${foldHTML("look", "Aspetto", MODES[ui.mode], modeHTML())}${filesFoldHTML()}${foldHTML("install", "Installa l'app", "", installBanner(true))}
         <p class="fine" style="margin-top:24px">Kioku for AniList è un'app non ufficiale. Catalogo e liste da <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>.</p></div>`;
       return;
     }
@@ -1142,6 +1147,7 @@
         </section>
         ${foldHTML("frames", "Cornici dell'avatar", `${FRAMES.filter(f => isUnlocked(f, s)).length} di ${FRAMES.length}`, frames)}
         ${foldHTML("medals", "Medaglie", `${gotCount} di ${BADGES.length}`, medals)}
+        ${filesFoldHTML()}
         ${foldHTML("stats", "Statistiche", "", stats)}
         ${foldHTML("xp", "Punti e livelli", `${nf(s.into)} / ${nf(s.need)} XP`, `<p class="hint-small">${nf(s.xp)} XP in tutto. Il tuo record è di ${s.best} giorni di fila.</p>` + rules)}
         ${isStandalone() ? "" : foldHTML("install", "Installa l'app", "", installBanner(true))}
@@ -1161,7 +1167,7 @@
     if (push) { detailStack.push(id); history.pushState({ detail: id }, ""); }
     detailEl.hidden = false;
     document.body.style.overflow = "hidden";
-    const basic = mediaCache.get(id) || (lib[id] ? { ...lib[id], title: null } : null);
+    const basic = mediaCache.get(id) || (lib[id] ? { ...lib[id], title: null } : savedTitle(id));
     detailData = basic && basic.description !== undefined ? basic : null;
     renderDetail(id, basic, !detailData);
     detailEl.scrollTop = 0;
@@ -1251,7 +1257,7 @@
     const alt = m.title ? [m.title.english, m.title.native].filter(x => x && x !== t).join(", ") : "";
     const total = m.title ? totalOf(m) : m.total;
     const facts = [
-      formatLabel(m.title ? m : e), yearOf(m) || m.year,
+      formatLabel(m.title ? m : e || m), yearOf(m) || m.year,
       (MSTATUS[m.title ? m.status : m.mediaStatus] || "").toLowerCase(),
       total ? `${total} ${unit(m, total)}` : (isManga(m) && m.volumes ? `${m.volumes} volumi` : ""),
       m.duration && !isManga(m) ? `${m.duration} min` : "",
@@ -1270,10 +1276,11 @@
       const recs = (m.recommendations && m.recommendations.nodes || []).map(n => n.mediaRecommendation).filter(Boolean);
       const chars = (m.characters && m.characters.nodes || []).filter(c => c && c.name);
       const trailer = m.trailer && m.trailer.site === "youtube" ? `https://www.youtube.com/watch?v=${encodeURIComponent(m.trailer.id)}` : "";
-      const watch = (m.externalLinks || []).filter(l => l.type === "STREAMING" && /^https?:/.test(l.url)).slice(0, 6);
+      const lang = l => ({ Italian: 0, English: 1 })[l.language] ?? (l.language ? 3 : 2); // prima i siti in italiano, poi in inglese
+      const watch = [...new Map((m.externalLinks || []).filter(l => l.type === "STREAMING" && /^https?:/.test(l.url)).sort((x, y) => lang(y) - lang(x)).map(l => [l.site, l])).values()].sort((x, y) => lang(x) - lang(y)).slice(0, 6);
       rest = `
         ${desc ? `<section class="d-sec"><h3>Trama</h3><p class="desc clamp" id="desc">${esc(desc)}</p>${desc.length > 280 ? `<button class="link" type="button" data-action="more">Leggi tutto</button>` : ""}</section>` : ""}
-        ${trailer || watch.length ? `<section class="d-sec"><h3>${watch.length ? "Dove guardarlo" : "Trailer"}</h3><div class="ext-links">
+        ${trailer || watch.length ? `<section class="d-sec"><h3>${watch.length ? isManga(m) ? "Siti ufficiali" : "Dove guardarlo" : "Trailer"}</h3><div class="ext-links">
           ${trailer ? `<a class="btn mini-btn" href="${esc(trailer)}" target="_blank" rel="noopener">${ICON.play}Trailer</a>` : ""}
           ${watch.map(l => `<a class="btn mini-btn ghost" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.site)}</a>`).join("")}
         </div></section>` : ""}
@@ -1296,6 +1303,7 @@
         ${(m.genres || []).length ? `<p class="facts" style="margin-top:4px">${m.genres.map(g => esc(GENRE_IT[g] || g)).join(", ")}</p>` : ""}
         ${airing}
         <div id="d-track">${m.type ? trackBoxHTML(m) : ""}</div>
+        <div id="d-read">${readBoxHTML(m)}</div>
         <div id="d-rest">${rest}</div>
       </div></div>`;
   }
@@ -1305,7 +1313,7 @@
   }, { passive: true });
   function currentDetailMedia() {
     const id = detailStack[detailStack.length - 1];
-    return detailData && detailData.id === id ? detailData : (mediaCache.get(id) || lib[id]);
+    return detailData && detailData.id === id ? detailData : (mediaCache.get(id) || lib[id] || savedTitle(id));
   }
   function rerenderTrack() {
     const m = currentDetailMedia(); if (!m) return;
@@ -1381,11 +1389,246 @@
     const total = (m.title ? totalOf(m) : m.total) || (e && e.total);
     const patch = { status: st };
     if (st === "COMPLETED" && total) patch.progress = total;
-    const ne = setEntry(m.title ? m : e, patch); if (!ne) return;
+    const ne = setEntry(m.title ? m : e || m, patch); if (!ne) return;
     showInList(ne);
     closeSheet();
     toast(e ? `Spostato in "${statusLabel(st, m)}"` : `Aggiunto a "${statusLabel(st, m)}"`, ne._xp);
     if (detailData) renderDetail(m.id, detailData, false); else rerenderTrack();
+  }
+
+  /* ================= lettore: file da leggere =================
+     Il lettore vive in lettore/ (da Tavola di Davide Cataldo) e si carica solo quando serve. */
+  const readerEl = $("#reader"), fileInput = $("#file-input");
+  const loadFilesLib = () => import("./lettore/libreria.js");
+  const NOLINK = 0;
+  let files = {}; // mediaId: [{ id, kind, n, to, page, pages, done, at, name, series }]
+  const filesOf = id => files[id] || [];
+  async function loadFiles() {
+    try { files = await (await loadFilesLib()).index(); store("kioku.files", Object.keys(files).length ? 1 : 0); } catch {}
+    rerenderRead();
+    if (detailEl.hidden && readerEl.hidden) { if (ui.tab === "discover") updateBadges(); else if (ui.tab === "profile") render(); }
+  }
+  const fileLabel = f => f.n == null ? f.name.replace(/\.[^.]+$/, "") : `${f.kind === "vol" ? "Volume" : "Capitolo"} ${f.n}${f.to ? "-" + f.to : ""}`;
+  // Letto nel lettore, oppure già segnato nella lista
+  const fileRead = (f, e) => f.done || !!(e && f.n != null && (f.kind === "cap" ? (f.to || f.n) <= e.progress : f.n <= (e.volumes || 0)));
+  // Il file da aprire: quello lasciato a metà, poi il primo dopo l'ultimo letto
+  function nextFile(id) {
+    const e = lib[id], all = filesOf(id), todo = all.filter(f => !fileRead(f, e));
+    const half = todo.filter(f => f.page > 0).sort((a, b) => b.at - a.at)[0];
+    if (half) return half;
+    const lastRead = all.reduce((k, f, i) => fileRead(f, e) ? i : k, -1);
+    return all.slice(lastRead + 1).find(f => todo.includes(f)) || todo[0] || null;
+  }
+  // Il file che contiene il prossimo capitolo da leggere, per la home
+  const fileForNext = e => { const f = isManga(e) && nextFile(e.id); return f && (f.kind === "vol" || f.page > 0 || (f.n <= e.progress + 1 && (f.to || f.n) > e.progress)) ? f : null; };
+
+  function readBoxHTML(m) {
+    if (!m || !isManga(m)) return "";
+    const all = filesOf(m.id), e = lib[m.id];
+    if (!all.length) return `<section class="d-sec"><h3>Leggi qui</h3><p class="hint-small">Aggiungi i tuoi file CBZ, CBR o PDF. A fine capitolo Kioku lo segna da solo nella lista.</p>
+      <button type="button" class="btn" style="margin-top:12px" data-action="add-files">${ICON.plus}Aggiungi file</button></section>`;
+    const next = nextFile(m.id);
+    return `<section class="d-sec"><h3>Leggi qui</h3>
+      ${next ? `<button type="button" class="btn primary wide" data-read="${next.id}">${ICON.book}${next.page > 0 ? "Riprendi" : "Leggi"} ${esc(fileLabel(next).replace(/^[CV]/, x => x.toLowerCase()))}</button>` : `<p class="hint-small">Hai letto tutti i file. Aggiungi i prossimi capitoli.</p>`}
+      ${foldHTML("files", "I tuoi file", String(all.length), `<div class="files">${all.map(f => `<div class="file"><button type="button" class="f-open" data-read="${f.id}"><b>${esc(fileLabel(f))}</b><span>${fileRead(f, e) ? "Letto" : f.page > 0 ? `Pagina ${f.page + 1} di ${f.pages}` : `${f.pages} pagine`}</span></button>
+        <button type="button" class="icon-btn" data-file="${f.id}" aria-label="Modifica ${esc(fileLabel(f))}">${ICON.dots}</button></div>`).join("")}</div>
+        <button type="button" class="btn mini-btn" data-action="add-files">${ICON.plus}Aggiungi file</button>`)}</section>`;
+  }
+  function rerenderRead() { const box = $("#d-read"); if (box) box.innerHTML = readBoxHTML(currentDetailMedia()); }
+
+  /* --- importazione --- */
+  let pickFor = NOLINK, importBusy = false;
+  function pickFiles(mediaId) { // il selettore va aperto subito, dentro il tocco: Safari non lo permette dopo un'attesa
+    if (importBusy) { toast("Sto ancora preparando i file"); return; }
+    pickFor = mediaId; fileInput.click();
+  }
+  fileInput.addEventListener("change", () => {
+    const list = [...fileInput.files]; fileInput.value = "";
+    if (list.length) importChosen(list, pickFor).catch(() => { closeSheet(); loadFiles(); toast("Importazione non riuscita, riprova"); }).finally(() => { importBusy = false; });
+  });
+  const plainKey = s => String(s || "").toLowerCase().normalize("NFD").replace(/\p{Mn}+/gu, "").replace(/[^\p{L}\p{N}]+/gu, "");
+  const namesOf = m => [m.titleText, ...(m.title ? [m.title.romaji, m.title.english, m.title.native, m.title.userPreferred] : []), ...(m.synonyms || [])].filter(Boolean);
+  // 1 = nome identico; un nome contenuto nell'altro vale solo se copre buona parte del titolo
+  function nameScore(series, m, similarity) {
+    const a = plainKey(series); if (!a) return 0;
+    return Math.max(0, ...namesOf(m).map(n => { const b = plainKey(n); return !b ? 0 : similarity(a, b); }));
+  }
+  const Q_FIND = `query($s: String) { Page(perPage: 8) { media(search: $s, type: MANGA, isAdult: false) { ${MEDIA} synonyms } } }`;
+  const findManga = async s => remember(((await gql(Q_FIND, { s })).Page.media) || []);
+
+  async function importChosen(list, mediaId) {
+    importBusy = true;
+    const steps = (i, n) => { const p = $("#imp-step"); if (p) p.textContent = `${i} di ${n}`; };
+    showSheet(`<h4>Preparo i file</h4><p class="sheet-p" id="imp-step" role="status">1 di ${list.length}</p><p class="hint-small" style="margin-top:10px">Li copio nell'app: gli originali restano dove sono.</p>`);
+    let r, api, similarity;
+    try {
+      api = await loadFilesLib(); ({ similarity } = await import("./lettore/domain.js"));
+      r = await api.importFiles(list, { mediaId, defaultKind: null, onStep: steps });
+    } catch { importBusy = false; closeSheet(); toast("Non riesco ad aprire il lettore. Controlla la connessione."); return; }
+    await loadFiles();
+    const mine = Object.entries(files).flatMap(([mid, a]) => a.map(f => ({ ...f, mediaId: +mid })));
+    const added = mine.filter(f => r.ids.includes(f.id));
+    const notes = [r.bad.length ? r.bad.map(b => `${b.name}: ${b.why}`).slice(0, 4).join("\n") : ""];
+    let groups = [];
+    if (mediaId) {
+      const m = mediaCache.get(mediaId) || lib[mediaId] || {};
+      // Il nome del file dice un'altra serie: meglio chiedere, segnerebbe i capitoli sul titolo sbagliato
+      const odd = added.filter(f => plainKey(f.series) && nameScore(f.series, m, similarity) < 0.6 && !plainKey(f.series).includes(plainKey(titleOf(m))));
+      groups = groupBySeries(odd).map(g => ({ ...g, ask: true }));
+      r.elsewhere.forEach(x => { const f = mine.find(y => y.id === x); if (f) notes.push(`${f.name}: è già in un altro titolo.`); });
+    } else {
+      for (const g of groupBySeries(added)) {
+        const known = [...new Map([...entries(), ...mediaCache.values()].filter(m => m && m.id && isManga(m)).map(m => [m.id, m])).values()];
+        const best = arr => arr.map(m => [nameScore(g.series, m, similarity), m]).sort((a, b) => b[0] - a[0] || (a[1].format === "NOVEL") - (b[1].format === "NOVEL"))[0]; // a parità di nome il manga, non il romanzo
+        let hit = best(known);
+        if (plainKey(g.series) && !g.unnamed && (!hit || hit[0] < 0.9 || hit[1].format === "NOVEL")) { try { const h = best(await findManga(g.series)); if (h && (!hit || h[0] > hit[0] || (h[0] === hit[0] && hit[1].format === "NOVEL"))) hit = h; } catch {} }
+        if (hit && hit[0] >= 0.85) { await api.link(g.ids, hit[1].id); rememberTitle(hit[1]); g.media = hit[1]; }
+        groups.push(g);
+      }
+      await loadFiles();
+    }
+    importBusy = false;
+    if (!groups.length && !notes.some(Boolean)) {
+      closeSheet(); openFolds.add("files"); rerenderRead();
+      toast(added.length ? `${added.length} ${added.length === 1 ? "file aggiunto" : "file aggiunti"}` : r.dup ? "Questi file ci sono già" : "Nessun file aggiunto");
+      return;
+    }
+    importResult(added.length, groups, notes.filter(Boolean).join("\n"), mediaId);
+  }
+  const groupBySeries = list => [...list.reduce((map, f) => { const k = plainKey(f.series) || f.name; if (!map.has(k)) map.set(k, { series: f.series || f.name.replace(/\.[^.]+$/, ""), unnamed: !f.series, ids: [] }); map.get(k).ids.push(f.id); return map; }, new Map()).values()];
+  // I titoli con dei file servono anche offline e fuori dalla lista: si tiene una scheda minima
+  function rememberTitle(m) { const t = load("kioku.titles", {}); t[m.id] = m.title ? { ...snapshotMedia(m), airing: null } : m; store("kioku.titles", t); }
+  const savedTitle = id => load("kioku.titles", {})[id] || null;
+  const fileTitle = id => (lib[id] && lib[id].titleText) || (mediaCache.get(id) && titleOf(mediaCache.get(id))) || (savedTitle(id) || {}).titleText || "Titolo";
+
+  let linkGroups = [];
+  function importResult(count, groups, notes, mediaId) {
+    linkGroups = groups;
+    showSheet(`<h4>${count === 1 ? "1 file aggiunto" : count + " file aggiunti"}</h4>
+      ${groups.map((g, i) => `<div class="link-row"><p><b>${esc(g.series)}</b><span>${g.ids.length} file${g.media ? `, in ${esc(titleOf(g.media))}` : g.ask ? ". Il nome non somiglia a questo titolo: è giusto?" : ", da collegare a un titolo"}</span></p>
+        <button type="button" class="btn mini-btn" data-link="${i}">${g.media || g.ask ? "Cambia" : "Collega"}</button></div>`).join("")}
+      ${notes ? `<p class="sheet-p pre">${esc(notes)}</p>` : ""}
+      <button type="button" class="btn primary wide" style="margin-top:16px" data-action="close-sheet">${groups.some(g => g.ask) ? "Va bene così" : "Fatto"}</button>`);
+  }
+  let linking = null, linkTimer = null, linkSeq = 0;
+  function openLinkSheet(g) {
+    linking = g;
+    showSheet(`<h4>A quale titolo appartengono?</h4><label class="lab" for="link-q">${g.ids.length} file di ${esc(g.series)}</label>
+      <input class="field" id="link-q" type="search" autocomplete="off" value="${esc(g.series)}"><div id="link-res" role="group" aria-label="Titoli trovati"></div>`);
+    linkSearch(g.series);
+  }
+  async function linkSearch(q) {
+    const seq = ++linkSeq, box = $("#link-res"); if (!box) return;
+    if (!q.trim()) { box.innerHTML = ""; return; }
+    let html;
+    try { const list = await findManga(q.trim()); html = list.length ? list.map(m => `<button type="button" class="opt" data-linkto="${m.id}">${coverOf(m) ? `<img src="${esc(coverOf(m))}" alt="">` : ""}<span>${esc(titleOf(m))}<small>${esc([formatLabel(m), yearOf(m)].filter(Boolean).join(", "))}</small></span></button>`).join("") : `<p class="sheet-p">Nessun titolo trovato. Prova con il nome inglese o giapponese.</p>`; }
+    catch (e) { html = `<p class="sheet-p">${e.message === "offline" ? "Per cercare un titolo serve la connessione." : "Ricerca non riuscita, riprova."}</p>`; }
+    if (seq === linkSeq && $("#link-res")) $("#link-res").innerHTML = html;
+  }
+  async function linkTo(id) {
+    const m = mediaCache.get(id); if (!linking || !m) return;
+    await (await loadFilesLib()).link(linking.ids, id); rememberTitle(m);
+    closeSheet(); await loadFiles(); toast(`Ora sono in ${titleOf(m)}`);
+  }
+
+  /* --- un file: correggere, rileggere, togliere --- */
+  const findFile = id => { for (const [mid, a] of Object.entries(files)) { const f = a.find(x => x.id === id); if (f) return { ...f, mediaId: +mid }; } return null; };
+  function openFileSheet(id) {
+    const f = findFile(id); if (!f) return;
+    showSheet(`<h4>${esc(f.name)}</h4><form id="file-form" data-id="${id}">
+        <div class="f-edit"><div class="seg" role="group" aria-label="Che cosa contiene"><button type="button" data-fkind="cap" aria-pressed="${f.kind !== "vol"}">Capitolo</button><button type="button" data-fkind="vol" aria-pressed="${f.kind === "vol"}">Volume</button></div>
+        <input class="field" id="f-n" type="number" inputmode="decimal" step="any" min="0" aria-label="Numero" placeholder="Numero" value="${f.n ?? ""}"></div>
+        <button class="btn primary wide">Salva</button></form>
+      ${f.done ? `<button type="button" class="opt" data-action="file-unread" data-id="${id}">Segna il file come da leggere</button>` : ""}
+      <button type="button" class="opt" data-action="file-move" data-id="${id}">Sposta in un altro titolo</button>
+      <button type="button" class="opt remove" data-action="file-remove" data-id="${id}">Togli dall'app</button>
+      <p class="hint-small">Il file originale sul tuo dispositivo resta dov'è.</p>`);
+  }
+  sheet.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    if (ev.target.id === "file-form") {
+      const n = parseFloat($("#f-n").value), id = +ev.target.dataset.id, old = findFile(id);
+      const number = Number.isFinite(n) && n >= 0 ? n : null;
+      await (await loadFilesLib()).edit(id, { number, to: number === old.n ? old.to : null, kind: sheet.querySelector('[data-fkind][aria-pressed="true"]').dataset.fkind });
+      closeSheet(); await loadFiles(); toast("File corretto");
+    } else if (ev.target.id === "chap-form") {
+      const n = parseInt($("#ask-n").value, 10); if (!(n > 0)) return;
+      const r = markChapter(+ev.target.dataset.id, n); if (!r.ask) closeSheet(); toast(r.text);
+    }
+  });
+  sheet.addEventListener("input", ev => { if (ev.target.id === "link-q") { clearTimeout(linkTimer); const q = ev.target.value; linkTimer = setTimeout(() => linkSearch(q), 400); } });
+
+  /* --- lettura e capitoli segnati da soli --- */
+  // Segna il capitolo n senza mai tornare indietro. Restituisce { text, ask, undo }.
+  function markChapter(id, n) {
+    const e = lib[id], m = mediaCache.get(id) || savedTitle(id);
+    if (!auth) return { text: "Accedi con AniList per segnare i capitoli da soli." };
+    if (!e && !m) return { text: "Aggiungi questo titolo alla lista per segnare i capitoli." };
+    if (e && e.status === "COMPLETED") return { text: "Questo titolo è già completato." };
+    if (e && n <= e.progress) return { text: `Era già segnato: sei al capitolo ${e.progress}.` };
+    const base = e || (m.title ? snapshotMedia(m) : m), last = latestOf(base), max = last === null ? Infinity : last + (needsLatest(base) ? 5 : 0);
+    if (n > max) return { text: `Qui risulta il capitolo ${n}, ma finora ne ${last === 1 ? "è uscito 1" : `sono usciti ${last}`}.`, ask: { value: e ? e.progress : "" } };
+    const patch = { progress: n };
+    if (!e || ["PLANNING", "PAUSED", "DROPPED"].includes(e.status)) patch.status = "CURRENT";
+    if (base.total && n >= base.total) { patch.progress = base.total; patch.status = "COMPLETED"; }
+    const ne = setEntry(m && m.title ? m : e || m, patch); if (!ne) return { text: "Non sono riuscito a segnare il capitolo." };
+    const undo = () => {
+      const now = lib[id];
+      if (!now || now.progress !== ne.progress) return "La lista è cambiata nel frattempo: non ho toccato niente.";
+      if (e) setEntry(now, { progress: e.progress, status: e.status }); else removeEntry(id);
+      return "Fatto, non è più segnato.";
+    };
+    return { undo, text: (ne.status === "COMPLETED" ? "Titolo completato." : `Segnato: sei al capitolo ${ne.progress}.`) + (navigator.onLine ? "" : " Lo invio ad AniList quando torni online.") };
+  }
+  function finishFile(v) {
+    if (v.kind !== "vol") return v.number == null || Math.floor(v.to ?? v.number) < 1 ? { text: "Il nome del file non dice quale capitolo è.", ask: { value: (lib[v.mediaId] || {}).progress || "" } } : markChapter(v.mediaId, Math.floor(v.to ?? v.number));
+    // Un volume contiene più capitoli e AniList non dice quali: il volume si segna, il capitolo si chiede
+    let e = lib[v.mediaId]; const m = mediaCache.get(v.mediaId) || savedTitle(v.mediaId), n = v.number == null ? 0 : Math.floor(v.number);
+    if (!auth) return { text: "Accedi con AniList per segnare la lettura da soli." };
+    if (e && e.status === "COMPLETED") return { text: "Questo titolo è già completato." };
+    if (!e && !m) return { text: "Aggiungi questo titolo alla lista per segnare la lettura." };
+    let marked = false;
+    if (n > 0 && (!e || (e.volumes !== undefined && n > e.volumes))) { setEntry(m && m.title ? m : e || m, { volumes: n, ...(!e || e.status !== "REPEATING" ? { status: "CURRENT" } : {}) }); e = lib[v.mediaId]; marked = true; }
+    return { text: marked ? `Volume ${n} segnato.` : "Volume letto.", ask: { value: (e && e.progress) || "" } };
+  }
+
+  let readerApi = null, unlockScroll = false;
+  async function startReading(id) {
+    const f = findFile(id); if (!f || !readerEl.hidden) return;
+    if (!f.mediaId) { openLinkSheet({ series: f.series || f.name, ids: [f.id] }); return; }
+    try { readerApi = await import("./lettore/reader.js"); } catch { toast("Non riesco ad aprire il lettore. Controlla la connessione."); return; }
+    if (!readerEl.hidden) return;
+    const m = mediaCache.get(f.mediaId) || lib[f.mediaId] || savedTitle(f.mediaId) || {};
+    const strip = ["KR", "CN", "TW"].includes(m.countryOfOrigin);
+    if (!detailEl.hidden || document.body.style.overflow !== "hidden") { unlockScroll = detailEl.hidden; document.body.style.overflow = "hidden"; }
+    history.pushState({ reader: id }, "");
+    readerApi.openReader(id, {
+      title: fileTitle(f.mediaId), direction: strip ? "ltr" : "rtl", mode: strip ? "vertical" : "single", toast,
+      onExit: () => closeReading(false), onFinish: finishFile, onChapter: (v, n) => markChapter(v.mediaId, n),
+    });
+  }
+  async function closeReading(fromPop) {
+    if (readerEl.hidden) return;
+    if (!fromPop) { ignorePop++; history.back(); }
+    const v = findFile(readerApi.readerVolume()), done = readerApi.closeReader();
+    if (unlockScroll) document.body.style.overflow = "";
+    unlockScroll = false;
+    const r = await done;
+    if (r && r.ask && v) showSheet(`<h4>${esc(fileLabel(v))} finito</h4><p class="sheet-p">${esc(r.text)}</p><form id="chap-form" data-id="${v.mediaId}"><label class="lab" for="ask-n">A che capitolo sei arrivato?</label>
+      <input class="field" id="ask-n" type="number" inputmode="numeric" min="1" value="${r.ask.value}"><button class="btn primary wide">Segna</button></form>`);
+    else if (r) toast(r.text);
+    if (detailEl.hidden) refreshViews(); else rerenderTrack();
+    loadFiles();
+  }
+
+  function filesFoldHTML() {
+    const ids = Object.keys(files).map(Number), tot = ids.reduce((n, id) => n + files[id].length, 0);
+    const loose = groupBySeries(filesOf(NOLINK));
+    return foldHTML("reading", "File da leggere", tot ? `${tot} file` : "", `<p class="hint-small">Aggiungi insieme tutti i tuoi CBZ, CBR o PDF: Kioku riconosce la serie dal nome e a fine capitolo aggiorna la lista. Restano solo su questo dispositivo.</p>
+      <div class="files">${loose.map(g => `<div class="link-row"><p><b>${esc(g.series)}</b><span>${g.ids.length} file da collegare</span></p><button type="button" class="btn mini-btn" data-loose="${g.ids.join()}" data-series="${esc(g.series)}">Collega</button></div>`).join("")}
+      ${ids.filter(Boolean).map(id => `<button type="button" class="up" data-open="${id}"><span>${esc(fileTitle(id))}</span><span>${files[id].length} file</span></button>`).join("")}</div>
+      <div class="btnrow"><button type="button" class="btn mini-btn" data-action="add-files-any">${ICON.plus}Aggiungi file</button></div>
+      <p class="hint-small">Il lettore nasce da Tavola, l'app di Davide Cataldo.</p>`);
   }
 
   /* ================= router + eventi ================= */
@@ -1394,7 +1637,7 @@
     return `${el.tagName.toLowerCase()}[${at.name}="${CSS.escape(at.value)}"]`;
   };
   function keepFocus(el) {
-    const box = el.closest("#sheet,#detail,#celebrate,.tabbar,#view"), sel = hookOf(el);
+    const box = el.closest("#sheet,#reader,#detail,#celebrate,.tabbar,#view"), sel = hookOf(el);
     if (!box || !sel) return;
     setTimeout(() => {
       if (el.isConnected || document.activeElement !== document.body) return;
@@ -1402,7 +1645,7 @@
     }, 0);
   }
   // Pannelli: il fuoco entra all'apertura, lo sfondo diventa inerte, alla chiusura si torna al punto di partenza
-  const layers = [$("#celebrate"), $("#sheet"), $("#detail")], openers = new Map();
+  const layers = [$("#celebrate"), $("#sheet"), readerEl, $("#detail")], openers = new Map();
   let lastFocus = null;
   document.addEventListener("focusin", ev => { lastFocus = ev.target; });
   document.addEventListener("pointerdown", ev => { const b = ev.target.closest("button,a,input,textarea,summary"); if (b) lastFocus = b; }, true);
@@ -1465,7 +1708,7 @@
 
   document.addEventListener("click", async ev => {
     commitNote();
-    const el = ev.target.closest("[data-open],[data-plus],[data-action],[data-tab-go],[data-stype],[data-ltype],[data-lstatus],[data-genre],[data-setstatus],[data-score],[data-shelf],[data-mode-set],[data-locked],button[data-skin],button[data-frame]");
+    const el = ev.target.closest("[data-read],[data-file],[data-link],[data-linkto],[data-loose],[data-fkind],[data-open],[data-plus],[data-action],[data-tab-go],[data-stype],[data-ltype],[data-lstatus],[data-genre],[data-setstatus],[data-score],[data-shelf],[data-mode-set],[data-locked],button[data-skin],button[data-frame]");
     if (!el || el.disabled) return;
     if (el.closest("#celebrate") && !el.matches("[data-skin],[data-frame]")) return;
     const d = el.dataset;
@@ -1476,6 +1719,12 @@
     if (d.frame && el.tagName === "BUTTON") { ui.frame = d.frame; saveUi(); if (ui.tab === "profile" && detailEl.hidden) { const y = window.scrollY; render(); window.scrollTo(0, y); } toast("Cornice applicata"); return; }
     if (d.modeSet) { ui.mode = d.modeSet; saveUi(); const y = window.scrollY; render(); window.scrollTo(0, y); return; }
     if (d.shelf) { const box = $("#shelf"), x = box.querySelector(".tabs").scrollLeft; ui.shelf = d.shelf; saveUi(); box.innerHTML = shelfHTML(); box.querySelector(".tabs").scrollLeft = x; settleTabs(); return; }
+    if (d.read) { startReading(+d.read); return; }
+    if (d.file) { openFileSheet(+d.file); return; }
+    if (d.link) { openLinkSheet(linkGroups[+d.link]); return; }
+    if (d.linkto) { linkTo(+d.linkto); return; }
+    if (d.loose) { openLinkSheet({ series: d.series, ids: d.loose.split(",").map(Number) }); return; }
+    if (d.fkind) { sheet.querySelectorAll("[data-fkind]").forEach(b => b.setAttribute("aria-pressed", b === el)); return; }
     if (d.plus) { plusOne(+d.plus); return; }
     if (d.open) { openDetail(d.open); return; }
     if (d.tabGo) { goTab(d.tabGo); return; }
@@ -1496,6 +1745,15 @@
       case "close-detail": closeDetail(false); break;
       case "close-all": closeAllDetails(); break;
       case "pick-status": openStatusSheet(); break;
+      case "add-files": rememberTitle(m); pickFiles(m.id); break;
+      case "add-files-any": pickFiles(NOLINK); break;
+      case "close-sheet": closeSheet(); break;
+      case "file-move": { const f = findFile(+d.id); if (f) openLinkSheet({ series: f.series || f.name, ids: [f.id] }); break; }
+      case "file-unread": await (await loadFilesLib()).markUnread(+d.id); closeSheet(); loadFiles(); break;
+      case "file-remove": {
+        if (!el.classList.contains("armed")) { el.classList.add("armed"); el.textContent = "Tocca di nuovo per togliere"; break; }
+        await (await loadFilesLib()).remove(+d.id); closeSheet(); loadFiles(); toast("File tolto dall'app"); break;
+      }
       case "login": openLoginSheet(); break;
       case "paste-token": {
         try { const t = await navigator.clipboard.readText(); const ta = $("#tok"); if (ta && t) ta.value = t.trim(); }
@@ -1564,15 +1822,18 @@
     commitNote();
     if (!sheet.hidden) {
       closeSheet(); // "indietro" chiude solo il pannello, la scheda resta aperta
-      if (!detailEl.hidden) history.pushState({ detail: detailStack[detailStack.length - 1] }, "");
+      if (!detailEl.hidden || !readerEl.hidden) history.pushState({ detail: detailStack[detailStack.length - 1] }, "");
       return;
     }
+    if (!readerEl.hidden) { closeReading(true); return; }
     if (!detailEl.hidden) closeDetail(true);
   });
   document.addEventListener("keydown", ev => {
     if (ev.key !== "Escape") return;
     if (!celebEl.hidden) { celebEl.hidden = true; celebEl.innerHTML = ""; }
-    else if (!sheet.hidden) closeSheet(); else if (!detailEl.hidden) closeDetail(false);
+    else if (!sheet.hidden) closeSheet();
+    else if (!readerEl.hidden) { const over = readerEl.querySelector(".r-scrim") || readerEl.querySelector(".endcard"); if (over) over.remove(); else closeReading(false); }
+    else if (!detailEl.hidden) closeDetail(false);
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { commitNote(); return; }
@@ -1581,7 +1842,7 @@
   });
   window.addEventListener("online", () => { if (auth) scheduleFlush(300); });
 
-  setInterval(() => { if (ui.tab === "list" && detailEl.hidden && sheet.hidden) { const y = window.scrollY, row = view.querySelector(".tabs"), x = row ? row.scrollLeft : 0; renderList(); const row2 = view.querySelector(".tabs"); if (row2) row2.scrollLeft = x; settleTabs(); window.scrollTo(0, y); } }, 60e3);
+  setInterval(() => { if (ui.tab === "list" && detailEl.hidden && sheet.hidden && readerEl.hidden) { const y = window.scrollY, row = view.querySelector(".tabs"), x = row ? row.scrollLeft : 0; renderList(); const row2 = view.querySelector(".tabs"); if (row2) row2.scrollLeft = x; settleTabs(); window.scrollTo(0, y); } }, 60e3);
 
   /* ================= avvio ================= */
   (function handleRedirectToken() {
@@ -1600,6 +1861,7 @@
     fetchActivity(false);
   }
   refreshAiring(false);
+  if (load("kioku.files", 0)) loadFiles();
   if ("serviceWorker" in navigator && location.protocol !== "file:") {
     window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
   }
