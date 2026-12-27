@@ -1366,6 +1366,7 @@
         <button type="button" class="mid" data-open="${e.id}">
           <span class="t">${esc(e.titleText)}</span>
           <span class="sub">${[e.type === "FILM" ? [e.year, e.duration ? e.duration + " min" : ""].filter(Boolean).join(", ") : `${e.type === "SHOW" && !e.progress ? "Da iniziare" : progLong(e, e.progress)}${e.total && e.type !== "SHOW" ? " di " + e.total : ""}`, ...sub].filter(Boolean).join(", ")}</span>
+          ${readingAt(e) ? `<span class="sub">${esc(readingAt(e))}</span>` : ""}
           ${denom && e.type !== "FILM" && e.status !== "COMPLETED" && e.status !== "PLANNING" ? `<span class="bar${p >= 100 ? " full" : ""}"><span style="width:${p}%"></span></span>` : ""}
         </button>
         ${canPlus(e) ? `<button type="button" class="plus" data-plus="${e.id}" aria-label="${e.type === "FILM" ? `Segna visto ${esc(e.titleText)}` : `Segna il prossimo ${esc(unit(e, 1))} di ${esc(e.titleText)}`}">${e.type === "FILM" ? ICON.check : "+1"}</button>` : `<span class="plus done" aria-hidden="true">${e.status === "COMPLETED" ? ICON.check : ICON.clock}</span>`}
@@ -1730,7 +1731,7 @@
   async function loadFiles() {
     try { files = await (await loadFilesLib()).index(); store("kioku.files", Object.keys(files).length ? 1 : 0); } catch {}
     rerenderRead();
-    if (detailEl.hidden && readerEl.hidden) { if (ui.tab === "discover") updateBadges(); else if (ui.tab === "profile") render(); }
+    if (detailEl.hidden && readerEl.hidden) { if (ui.tab === "discover") updateBadges(); else if (ui.tab === "list") refreshViews(); else if (ui.tab === "profile") render(); }
   }
   const fileLabel = f => f.n == null ? f.name.replace(/\.[^.]+$/, "") : `${f.kind === "vol" ? "Volume" : "Capitolo"} ${f.n}${f.to ? "-" + f.to : ""}`;
   // Letto nel lettore, oppure già segnato nella lista
@@ -1941,9 +1942,21 @@
     if (r && r.ask && v) showSheet(`<h4>${esc(fileLabel(v))} finito</h4><p class="sheet-p">${esc(r.text)}</p><form id="chap-form" data-id="${v.mediaId}"><label class="lab" for="ask-n">A che capitolo sei arrivato?</label>
       <input class="field" id="ask-n" type="number" inputmode="numeric" min="1" value="${r.ask.value}"><button class="btn primary wide">Segna</button></form>`);
     else if (r) toast(r.text);
+    await loadFiles();
+    if (!r && v) startedReading(findFile(v.id));
     if (detailEl.hidden) refreshViews(); else rerenderTrack();
-    loadFiles();
   }
+  // File lasciato a metà: il titolo va in "Sto leggendo", i capitoli si segnano solo a fine lettura
+  let loginHint = false;
+  function startedReading(f) {
+    if (!f || !f.mediaId || f.done || !(f.page > 0)) return;
+    if (!auth) { if (!loginHint) { loginHint = true; toast("Accedi con AniList per vederlo nella tua lista"); } return; }
+    const e = lib[f.mediaId], m = mediaCache.get(f.mediaId) || savedTitle(f.mediaId);
+    if (e ? !["PLANNING", "PAUSED", "DROPPED"].includes(e.status) || fileRead(f, e) : !m) return;
+    if (setEntry(e || m, { status: "CURRENT" })) toast(`${shortTitle(e || lib[f.mediaId])} è in "Sto leggendo"`);
+  }
+  // "Volume 2, pagina 30 di 180" nella lista, per il file lasciato a metà
+  const readingAt = e => { const f = isManga(e) && e.status !== "COMPLETED" && nextFile(e.id); return f && f.page > 0 ? `${fileLabel(f)}, pagina ${f.page + 1} di ${f.pages}` : ""; };
 
   function filesFoldHTML() {
     const ids = Object.keys(files).map(Number), tot = ids.reduce((n, id) => n + files[id].length, 0);

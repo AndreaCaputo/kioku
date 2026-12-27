@@ -1,5 +1,5 @@
 // Kioku service worker: l'app si apre anche offline; le copertine già viste restano in cache.
-const SHELL = "kioku-shell-v11";
+const SHELL = "kioku-shell-v12";
 const IMG = "kioku-img-v1";
 const VENDOR = "kioku-vendor-v1"; // PDF e CBR: file grandi che non cambiano, si scaricano al primo uso e restano. Se si aggiornano, aumentare il numero
 const SHELL_FILES = ["./", "index.html", "style.css", "config.js", "app.js", "serie.json", "manifest.webmanifest", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
